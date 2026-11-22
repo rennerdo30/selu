@@ -1920,3 +1920,52 @@ owner = "GroupLootFrameBaseTemplate"
 evidence = "source"
 note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIPanels_Game/Mainline/GroupLootFrame.lua:166,313 `frame.rollID = rollID` on GroupLootFrame1..4 (which inherit GroupLootFrameBaseTemplate via MKBGroupLootFrameTemplate, GroupLootFrame.xml:482,641)."
 entry = { name = "rollID", type = "number", attributes = { Nilable = true } }
+
+# Extraction 39: graphics capability queries and Blizzard Settings category lookup (M11)
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SettingsDefinitions_Shared/Graphics.lua:103 `IsGraphicsSettingValueSupported(cvar, value, raid)` returns an error code index into ErrorMessages (nil or 0 when supported)."
+entry = { name = "IsGraphicsSettingValueSupported", params = ["cvar", "value", "raid"], evidence = "source", signature = { name = "IsGraphicsSettingValueSupported", type = "Function", arguments = [{ name = "cvar", type = "string", attributes = { Nilable = false } }, { name = "value", type = "number", attributes = { Nilable = false } }, { name = "raid", type = "bool", attributes = { Nilable = true } }], returns = [{ name = "errorCode", type = "number", attributes = { Nilable = true } }], attributes = { file = "Blizzard_SettingsDefinitions_Shared/Graphics.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SettingsDefinitions_Shared/Graphics.lua:1223 `GetGraphicsCVarValueForQualityLevel(cvar, value, raid)` returns the numeric CVar index for a 0..9 quality level."
+entry = { name = "GetGraphicsCVarValueForQualityLevel", params = ["cvar", "value", "raid"], evidence = "source", signature = { name = "GetGraphicsCVarValueForQualityLevel", type = "Function", arguments = [{ name = "cvar", type = "string", attributes = { Nilable = false } }, { name = "value", type = "number", attributes = { Nilable = false } }, { name = "raid", type = "bool", attributes = { Nilable = true } }], returns = [{ name = "newIndex", type = "number", attributes = { Nilable = true } }], attributes = { file = "Blizzard_SettingsDefinitions_Shared/Graphics.lua" } } }
+
+[[widgets]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Settings_Shared/Blizzard_Category.lua:1-20 `SettingsCategoryMixin` category object registered in SettingsPanel."
+entry = { name = "SeluSettingsCategory", type = "ScriptObject", inherits = [] }
+
+[[methods]]
+widget = "SeluSettingsCategory"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Settings_Shared/Blizzard_Category.lua:13 `SettingsCategoryMixin:GetID()` returns `self.ID`."
+entry = { name = "GetID", type = "Function", arguments = [], returns = [{ name = "id", type = "number", attributes = { Nilable = false } }] }
+
+[[methods]]
+widget = "SeluSettingsCategory"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Settings_Shared/Blizzard_Category.lua:17 `SettingsCategoryMixin:GetName()` returns `self.name`."
+entry = { name = "GetName", type = "Function", arguments = [], returns = [{ name = "name", type = "string", attributes = { Nilable = false } }] }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Settings_Shared/Blizzard_SettingsPanel.lua:813 `SettingsPanelMixin:GetAllCategories()` returns the array of registered SettingsCategory objects."
+entry = { name = "SettingsPanelMixin.GetAllCategories", params = [], evidence = "source", signature = { name = "GetAllCategories", type = "Function", arguments = [], returns = [{ name = "categories", type = "table", attributes = { InnerType = "SeluSettingsCategory", Nilable = false } }], attributes = { file = "Blizzard_Settings_Shared/Blizzard_SettingsPanel.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Settings_Shared/Blizzard_Settings.lua:198 `Settings.GetCategory(name)` returns the registered SettingsCategory matching `name`, or nil."
+entry = { name = "Settings.GetCategory", params = ["name"], evidence = "source", signature = { name = "GetCategory", type = "Function", arguments = [{ name = "name", type = "string", attributes = { Nilable = false } }], returns = [{ name = "category", type = "SeluSettingsCategory", attributes = { Nilable = true } }], attributes = { file = "Blizzard_Settings_Shared/Blizzard_Settings.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Settings_Shared/Blizzard_Settings.lua:144 `Settings.OpenToCategory(categoryID, scrollToElementName)` delegates to `C_SettingsUtil.OpenSettingsPanel`."
+entry = { name = "Settings.OpenToCategory", params = ["categoryID", "scrollToElementName"], evidence = "source", signature = { name = "OpenToCategory", type = "Function", arguments = [{ name = "categoryID", type = "number", attributes = { Nilable = true } }, { name = "scrollToElementName", type = "string", attributes = { Nilable = true } }], returns = [], attributes = { file = "Blizzard_Settings_Shared/Blizzard_Settings.lua" } } }
+
+[[globals]]
+name = "GAMEPAD_LABEL"
+type = "string"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SettingsDefinitions_Shared/Gamepad.lua:269 `Settings.RegisterVerticalLayoutCategory(GAMEPAD_LABEL)` registers the Controller settings category under Blizzard's localized `GAMEPAD_LABEL` global string."

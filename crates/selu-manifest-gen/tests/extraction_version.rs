@@ -216,6 +216,13 @@ const CONTRACTS: &[(u32, &str)] = &[
         38,
         "13dec6fda46cf9f530b5b0cc4eba322bfebeed7af44bb81c6db652d5e9d0bf51",
     ),
+    // Graphics Settings and Steam Deck Forever overlays: IsGraphicsSettingValueSupported,
+    // GetGraphicsCVarValueForQualityLevel, Settings.GetCategory/OpenToCategory,
+    // SettingsPanel.GetAllCategories / SeluSettingsCategory, and GAMEPAD_LABEL.
+    (
+        39,
+        "631f05437c973de3a33a040f0e1ce43cee3d9ff404dbdf0a8bd83f56b4178b30",
+    ),
 ];
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>, accept: fn(&Path) -> bool) {

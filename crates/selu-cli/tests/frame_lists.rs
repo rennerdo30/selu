@@ -104,6 +104,18 @@ function probe() {
   }
   const roll: number? = GroupLootFrame1.rollID;
   print(roll, GroupLootFrame1.LootButtonContainer.NeedButton);
+  // Extraction 39: Graphics Settings helpers and Settings category navigation.
+  const sup: number? = IsGraphicsSettingValueSupported("graphicsShadowQuality", 3, false);
+  const mapped: number? = GetGraphicsCVarValueForQualityLevel("graphicsShadowQuality", 5, false);
+  const cats = SettingsPanel.GetAllCategories();
+  for (const cat of cats) {
+    if (readable(cat.GetName()) == GAMEPAD_LABEL) {
+      const id = readable(cat.GetID());
+      if (id != null) { Settings.OpenToCategory(id); }
+    }
+  }
+  const directCat = Settings.GetCategory("Gamepad");
+  print(sup, mapped, directCat != null ? directCat.GetID() : null);
 }
 probe();
 "#,
