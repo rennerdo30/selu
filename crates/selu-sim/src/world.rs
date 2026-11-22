@@ -482,18 +482,14 @@ impl Vm {
     /// The addon messages the addon sent, in order: `prefix|chatType|target|message`.
     pub fn addon_messages(&self) -> SimResult<Vec<String>> {
         let log: Table = self.lua.globals().raw_get("__selu_world_addon_messages")?;
-        log.sequence_values::<String>()
-            .map(|v| v.map_err(Into::into))
-            .collect()
+        log.sequence_values::<String>().collect()
     }
 
     /// What the player chose in NPC interactions, in order (`SelectOption 12`,
     /// `AcceptQuest`, `GetQuestReward 2`, `LootSlot 1`, ...).
     pub fn interactions(&self) -> SimResult<Vec<String>> {
         let log: Table = self.lua.globals().raw_get("__selu_world_interaction_log")?;
-        log.sequence_values::<String>()
-            .map(|v| v.map_err(Into::into))
-            .collect()
+        log.sequence_values::<String>().collect()
     }
 
     /// The minimap tracking list; MINIMAP_UPDATE_TRACKING.
@@ -911,7 +907,23 @@ C_CVar = rawget(_G, 'C_CVar') or {}
 C_CVar.GetCVar=GetCVar; C_CVar.GetCVarBool=GetCVarBool; C_CVar.GetCVarNumber=GetCVarNumber; C_CVar.SetCVar=SetCVar
 function C_CVar.AreCVarsLoaded() return true end
 function C_CVar.GetCVarDefault(name) return GetCVar(name) end
-function C_CVar.GetCVarInfo(name) local v = GetCVar(name); local locked = __selu_world_locked_cvars[name] == true; return v, v, false, false, locked, false, false end
+local function findCvarKey(name)
+ if __selu_world_cvars[name] ~= nil then return name end
+ if type(name) == 'string' then
+  local lower = string.lower(name)
+  for k in pairs(__selu_world_cvars) do
+   if type(k) == 'string' and string.lower(k) == lower then return k end
+  end
+ end
+ return nil
+end
+function C_CVar.GetCVarInfo(name)
+ local k = findCvarKey(name)
+ if k == nil then return nil end
+ local v = __selu_world_cvars[k]
+ local locked = __selu_world_locked_cvars[k] == true or __selu_world_locked_cvars[name] == true
+ return v, v, false, false, locked, false, false
+end
 function time() return 946684800 + math.floor(GetTime()) end
 function date(format, timestamp)
  local t = timestamp or time()
@@ -1515,4 +1527,30 @@ if standins then standins['C_Map.GetMapInfo'] = mapInfo end
 "#,
     )
     .exec()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Sim;
+
+    #[test]
+    fn get_cvar_info_returns_nil_for_unknown_and_matches_case_insensitively() {
+        let sim = Sim::new().unwrap();
+        let unknown_is_nil: bool = sim
+            .lua()
+            .load("return C_CVar.GetCVarInfo('nonexistentSyntheticCvar') == nil")
+            .eval()
+            .unwrap();
+        assert!(unknown_is_nil);
+
+        sim.eval("SetCVar('testMixedCase', '42')").unwrap();
+        let (val, def, locked): (String, String, bool) = sim
+            .lua()
+            .load("local v, d, _, _, l = C_CVar.GetCVarInfo('TESTMIXEDCASE'); return v, d, l")
+            .eval()
+            .unwrap();
+        assert_eq!(val, "42");
+        assert_eq!(def, "42");
+        assert!(!locked);
+    }
 }
