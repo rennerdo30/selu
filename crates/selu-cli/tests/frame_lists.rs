@@ -61,6 +61,49 @@ function probe() {
     print(slot);
   }
   print(GetCurrentKeyBoardFocus());
+  // Extraction 38: nested template-child lists, primitive & tree-node element data,
+  // and frame/mixin Lua fields for Dialog Keys registry windows.
+  const mailID: number? = InboxFrame.openMailID;
+  if (mailID != null) {
+    print(InboxItemCanDelete(mailID));
+    const [itemName] = GetInboxItem(mailID, 1);
+    print(itemName);
+  }
+  for (const row of ClassTrainerFrame.ScrollBox.GetFrames()) {
+    const data = row.GetElementData().GetData();
+    if (data.categoryInfo == null) { print(data.skillIndex, readable(row.name.GetText()), row.icon); }
+  }
+  for (const row of AuctionHouseFrame.ItemBuyFrame.ItemList.ScrollBox.GetFrames()) {
+    const idx: number = row.GetElementData();
+    const rd = row.GetRowData();
+    print(idx, rd != null ? rd.auctionID : null);
+  }
+  for (const row of AuctionHouseFrame.BrowseResultsFrame.ItemList.ScrollBox.GetFrames()) {
+    const rd = row.GetRowData();
+    print(rd != null && rd.itemKey != null ? rd.itemKey.itemID : null);
+  }
+  for (const row of AuctionHouseFrame.CategoriesList.ScrollBox.GetFrames()) {
+    print(row.GetElementData().name);
+  }
+  for (const row of ProfessionsFrame.CraftingPage.RecipeList.ScrollBox.GetFrames()) {
+    const info = row.GetElementData().GetData().recipeInfo;
+    if (info != null) { print(info.recipeID, row.SkillUps); }
+  }
+  print(ProfessionsFrame.CraftingPage.CreateButton, ProfessionsFrame.CraftingPage.CreateAllButton);
+  const macroCount: number? = MacroFrame.MacroSelector.numMacros;
+  for (const row of MacroFrame.MacroSelector.ScrollBox.GetFrames()) {
+    const slot: number = row.GetElementData();
+    print(macroCount, slot);
+  }
+  const spellTab: number? = PlayerSpellsFrame.SpellBookFrame.CategoryTabSystem.selectedTabID;
+  print(spellTab);
+  const socialTab: number? = SocialUIFrame.selectedTab;
+  const socialData = SocialUIFrame.availableTabData;
+  if (socialData != null) {
+    for (const entry of socialData) { print(socialTab, SocialUIFrame.GetTabByType(entry.tabType)); }
+  }
+  const roll: number? = GroupLootFrame1.rollID;
+  print(roll, GroupLootFrame1.LootButtonContainer.NeedButton);
 }
 probe();
 "#,

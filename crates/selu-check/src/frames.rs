@@ -488,16 +488,15 @@ impl Ctx<'_> {
                 // A list element has no single place in the XML tree.
                 if !child.array {
                     child_bases.push(format!("@element:{element}"));
-                    // The child of this one frame, also when a shared
-                    // template declares it (`LootFrame.ScrollBox`).
+                    // The child of this one frame, also across nested template
+                    // children (`ProfessionsFrame.CraftingPage.RecipeList.ScrollBox`).
                     if let Some(owner) = bases
                         .iter()
-                        .find_map(|b| b.strip_prefix("@global:").or_else(|| b.strip_prefix("@path:")))
+                        .find_map(|b| b.strip_prefix("@path:"))
+                        .or_else(|| bases.iter().find_map(|b| b.strip_prefix("@global:")))
                     {
                         let path = format!("{owner}.{name}");
-                        if path != *element {
-                            child_bases.push(format!("@path:{path}"));
-                        }
+                        child_bases.push(format!("@path:{path}"));
                     }
                 }
                 child_bases.extend(child.templates.iter().map(|t| format!("@template:{t}")));

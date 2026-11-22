@@ -93,11 +93,13 @@ with the source line as evidence:
   shared template (`LootFrame.ScrollBox`). The field exists on that frame
   only.
 - `[[lists]]` types the rows of one list (a ScrollBox) that Blizzard's Lua
-  builds: `owner` is the list's frame identity as above, `rows` the row
-  frames' widget type and templates, `data` a structure for the element data
+  builds: `owner` is the list's frame identity as above (including nested
+  template children such as `ProfessionsFrame.CraftingPage.RecipeList.ScrollBox`),
+  `rows` the row frames' widget type and templates, `data` a structure,
+  primitive (`number`) or object type (such as a tree node) for the element data
   the list view hands each row. `list.GetFrames()` and
   `list.ForEachFrame(fn)` then give rows of that type, and
-  `row.GetElementData()` returns the structure:
+  `row.GetElementData()` returns that type:
 
 ```selu
 for (const row of GossipFrame.GreetingPanel.ScrollBox.GetFrames()) {

@@ -209,6 +209,13 @@ const CONTRACTS: &[(u32, &str)] = &[
         37,
         "a5457c33a7a35dc3f2a46a2febb3d41a195aa44937e0c26bc63a2e5598732331",
     ),
+    // Nested template-child frame identities, primitive and object list element
+    // data, and Dialog Keys window surfaces (mail, trainer, auction, professions,
+    // macros, spellbook tabs, SocialUI tabs, GroupLootFrame rollID).
+    (
+        38,
+        "13dec6fda46cf9f530b5b0cc4eba322bfebeed7af44bb81c6db652d5e9d0bf51",
+    ),
 ];
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>, accept: fn(&Path) -> bool) {

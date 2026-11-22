@@ -1750,3 +1750,173 @@ note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/
 evidence = "source"
 note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Game/Mainline/EventImplementation.lua:119 `GetCurrentKeyBoardFocus()` returns the frame that holds keyboard focus (an edit box Blizzard then asks for ClearFocus/HasStickyFocus), or nil when none does."
 entry = { name = "GetCurrentKeyBoardFocus", params = [], evidence = "source", signature = { name = "GetCurrentKeyBoardFocus", type = "Function", arguments = [], returns = [{ name = "focus", type = "SimpleFrame", attributes = { Nilable = true } }], attributes = { file = "Blizzard_Game/Mainline/EventImplementation.lua" } } }
+
+# Extraction 38: Dialog Keys registry windows (M9 part 2): nested template-child
+# lists and fields, primitive and tree-node list element data, mail/trainer/
+# auction/professions/macro/spellbook/social/group-loot surfaces.
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_MailFrame/MailFrame.lua:399,647,1114 `InboxItemCanDelete(index)` returns whether inbox mail `index` can be deleted rather than returned."
+entry = { name = "InboxItemCanDelete", params = ["index"], evidence = "source", signature = { name = "InboxItemCanDelete", type = "Function", arguments = [{ name = "index", type = "number", attributes = { Nilable = false } }], returns = [{ name = "canDelete", type = "bool", attributes = { Nilable = false } }], attributes = { file = "Blizzard_MailFrame/MailFrame.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_MailFrame/MailFrame.lua:712,1569 `GetInboxItem(mailIndex, attachmentIndex)` returns name, itemID, itemTexture, count, quality, canUse, isCurrency for that attachment slot, or nil when empty."
+entry = { name = "GetInboxItem", params = ["mailIndex", "attachmentIndex"], evidence = "source", signature = { name = "GetInboxItem", type = "Function", arguments = [{ name = "mailIndex", type = "number", attributes = { Nilable = false } }, { name = "attachmentIndex", type = "number", attributes = { Nilable = false } }], returns = [{ name = "name", type = "string", attributes = { Nilable = true } }, { name = "itemID", type = "number", attributes = { Nilable = true } }, { name = "texture", type = "fileID", attributes = { Nilable = true } }, { name = "count", type = "number", attributes = { Nilable = true } }, { name = "quality", type = "number", attributes = { Nilable = true } }, { name = "canUse", type = "bool", attributes = { Nilable = true } }, { name = "isCurrency", type = "bool", attributes = { Nilable = true } }], attributes = { file = "Blizzard_MailFrame/MailFrame.lua" } } }
+
+[[fields]]
+owner = "InboxFrame"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_MailFrame/MailFrame.lua:461,469 `InboxFrame.openMailID = index` (or 0 when closed)."
+entry = { name = "openMailID", type = "number", attributes = { Nilable = true } }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_TrainerUI/Mainline/Blizzard_TrainerUI.lua:190,480 categoryInfo on a trainer tree node carries the category name."
+entry = { name = "SeluTrainerCategoryInfo", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "name", type = "string", attributes = { Nilable = true } }] }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_TrainerUI/Mainline/Blizzard_TrainerUI.lua:157-168,471,480 trainer tree nodes hold either `categoryInfo` (header row) or `skillIndex` (service row)."
+entry = { name = "SeluTrainerNodeData", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "skillIndex", type = "number", attributes = { Nilable = true } }, { name = "categoryInfo", type = "SeluTrainerCategoryInfo", attributes = { Nilable = true } }] }
+
+[[widgets]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXML/TreeListDataProvider.lua:16-42 TreeNodeMixin node handed to ClassTrainerFrame.ScrollBox rows."
+entry = { name = "SeluTrainerTreeNode", type = "ScriptObject", inherits = [] }
+
+[[methods]]
+widget = "SeluTrainerTreeNode"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXML/TreeListDataProvider.lua:40 `TreeNodeMixin:GetData()` returns the node's payload table."
+entry = { name = "GetData", type = "Function", arguments = [], returns = [{ name = "data", type = "SeluTrainerNodeData", attributes = { Nilable = false } }] }
+
+[[lists]]
+owner = "ClassTrainerFrame.ScrollBox"
+rows = { type = "Button", templates = ["ClassTrainerSkillButtonTemplate"] }
+data = "SeluTrainerTreeNode"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_TrainerUI/Mainline/Blizzard_TrainerUI.lua:155-169 ClassTrainerFrame.ScrollBox is a tree list of TrainerUICategoryTemplate headers and ClassTrainerSkillButtonTemplate skill rows (whose icon and name children exist when categoryInfo is nil)."
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseItemList.lua:33-35 and AuctionHouseDocumentation.lua: ItemSearchResultInfo (`auctionID`, `itemKey`) and BrowseResultInfo (`itemKey`) returned by AuctionHouseItemListLineMixin:GetRowData()."
+entry = { name = "SeluAuctionRowData", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "auctionID", type = "number", attributes = { Nilable = true } }, { name = "itemKey", type = "ItemKey", attributes = { Nilable = true } }] }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseItemList.lua:33-35 `AuctionHouseItemListLineMixin:GetRowData()` returns `self.rowData`."
+entry = { name = "AuctionHouseItemListLineMixin.GetRowData", params = [], evidence = "source", signature = { name = "GetRowData", type = "Function", arguments = [], returns = [{ name = "rowData", type = "SeluAuctionRowData", attributes = { Nilable = true } }], attributes = { file = "Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseItemList.lua" } } }
+
+[[lists]]
+owner = "AuctionHouseFrame.ItemBuyFrame.ItemList.ScrollBox"
+rows = { type = "Button", templates = ["AuctionHouseItemListLineTemplate"] }
+data = "number"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseItemList.lua:151,355 ItemBuyFrame's ItemList uses CreateIndexRangeDataProvider(numResults) with AuctionHouseItemListLineTemplate rows."
+
+[[lists]]
+owner = "AuctionHouseFrame.BrowseResultsFrame.ItemList.ScrollBox"
+rows = { type = "Button", templates = ["AuctionHouseFavoritableLineTemplate"] }
+data = "number"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseBrowseResultsFrame.lua:26 and Blizzard_AuctionHouseItemList.lua:355 BrowseResultsFrame's ItemList uses CreateIndexRangeDataProvider(numResults) with AuctionHouseFavoritableLineTemplate rows (inheriting AuctionHouseItemListLineTemplate)."
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseCategoriesList.lua:58,91,110-133 category filter entry handed to AuctionCategoryButtonTemplate rows."
+entry = { name = "SeluAuctionCategoryData", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "name", type = "string", attributes = { Nilable = true } }, { name = "type", type = "string", attributes = { Nilable = true } }, { name = "categoryIndex", type = "number", attributes = { Nilable = true } }, { name = "subCategoryIndex", type = "number", attributes = { Nilable = true } }, { name = "subSubCategoryIndex", type = "number", attributes = { Nilable = true } }] }
+
+[[lists]]
+owner = "AuctionHouseFrame.CategoriesList.ScrollBox"
+rows = { type = "Button", templates = ["AuctionCategoryButtonTemplate"] }
+data = "SeluAuctionCategoryData"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseCategoriesList.lua:91 CategoriesList.ScrollBox builds AuctionCategoryButtonTemplate rows from EXPANDED_FILTERS."
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ProfessionsTemplates/Blizzard_ProfessionsRecipeList.lua:24 categoryInfo on a recipe tree header node."
+entry = { name = "SeluRecipeCategoryInfo", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "name", type = "string", attributes = { Nilable = true } }, { name = "categoryID", type = "number", attributes = { Nilable = true } }] }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ProfessionsTemplates/Blizzard_ProfessionsRecipeList.lua:23-41 recipe list tree nodes hold either `categoryInfo` (header) or `recipeInfo` (TradeSkillRecipeInfo)."
+entry = { name = "SeluRecipeNodeData", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "recipeInfo", type = "TradeSkillRecipeInfo", attributes = { Nilable = true } }, { name = "categoryInfo", type = "SeluRecipeCategoryInfo", attributes = { Nilable = true } }] }
+
+[[widgets]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXML/TreeListDataProvider.lua:16-42 TreeNodeMixin node handed to ProfessionsFrame.CraftingPage.RecipeList.ScrollBox rows."
+entry = { name = "SeluRecipeTreeNode", type = "ScriptObject", inherits = [] }
+
+[[methods]]
+widget = "SeluRecipeTreeNode"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXML/TreeListDataProvider.lua:40 `TreeNodeMixin:GetData()` returns the recipe node's payload table."
+entry = { name = "GetData", type = "Function", arguments = [], returns = [{ name = "data", type = "SeluRecipeNodeData", attributes = { Nilable = false } }] }
+
+[[lists]]
+owner = "ProfessionsFrame.CraftingPage.RecipeList.ScrollBox"
+rows = { type = "Button", templates = ["ProfessionsRecipeListRecipeTemplate"] }
+data = "SeluRecipeTreeNode"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ProfessionsTemplates/Blizzard_ProfessionsRecipeList.lua:22-43 RecipeList.ScrollBox is a tree list of ProfessionsRecipeListCategoryTemplate headers and ProfessionsRecipeListRecipeTemplate recipe rows (whose SkillUps child exists when recipeInfo is present)."
+
+[[fields]]
+owner = "ProfessionsCraftingPageMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Professions/Blizzard_ProfessionsCrafting.lua:252 `self.CreateButton = CreateFrame(\"Button\", nil, self, buttonTemplate)`."
+entry = { name = "CreateButton", type = "Button", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "ProfessionsCraftingPageMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_Professions/Blizzard_ProfessionsCrafting.lua:257 `self.CreateAllButton = CreateFrame(\"Button\", nil, self, buttonTemplate)`."
+entry = { name = "CreateAllButton", type = "Button", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "MacroFrame.MacroSelector"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_MacroUI/Blizzard_MacroUI.lua:197 `self.MacroSelector.numMacros = useAccountMacros and numAccountMacros or numCharacterMacros`."
+entry = { name = "numMacros", type = "number", attributes = { Nilable = true } }
+
+[[lists]]
+owner = "MacroFrame.MacroSelector.ScrollBox"
+rows = { type = "Button", templates = [] }
+data = "number"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXML/Shared/Selector/Blizzard_ScrollBoxSelector.lua:23,34 MacroSelector.ScrollBox uses CreateIndexRangeDataProvider(numSelections) so each grid button's element data is its 1-based macro slot index."
+
+[[fields]]
+owner = "TabSystemMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXML/Shared/TabSystem/TabSystemTemplates.lua:317 `self.selectedTabID = tabID` in SetTabVisuallySelected."
+entry = { name = "selectedTabID", type = "number", attributes = { Nilable = true } }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SocialUI/Mainline/SocialUI.lua:177-180,382 availableTabData entry for each side tab in SocialUIFrame."
+entry = { name = "SeluSocialUITabData", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "tabType", type = "number", attributes = { Nilable = false } }] }
+
+[[fields]]
+owner = "SocialUIFrameMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SocialUI/Mainline/SocialUI.lua:382 `self.availableTabData = self:GenerateAvailableTabData()`."
+entry = { name = "availableTabData", type = "table", attributes = { InnerType = "SeluSocialUITabData", Nilable = true } }
+
+[[fields]]
+owner = "SocialUIFrameMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SocialUI/Mainline/SocialUI.lua:559 `local isSelected = tabType == self.selectedTab`."
+entry = { name = "selectedTab", type = "number", attributes = { Nilable = true } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SocialUI/Mainline/SocialUI.lua:571-575 `SocialUIFrameMixin:GetTabByType(tabType)` returns the active CheckButton tab for `tabType`, or nil."
+entry = { name = "SocialUIFrameMixin.GetTabByType", params = ["tabType"], evidence = "source", signature = { name = "GetTabByType", type = "Function", arguments = [{ name = "tabType", type = "number", attributes = { Nilable = false } }], returns = [{ name = "tab", type = "CheckButton", attributes = { Nilable = true } }], attributes = { file = "Blizzard_SocialUI/Mainline/SocialUI.lua" } } }
+
+[[fields]]
+owner = "GroupLootFrameBaseTemplate"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIPanels_Game/Mainline/GroupLootFrame.lua:166,313 `frame.rollID = rollID` on GroupLootFrame1..4 (which inherit GroupLootFrameBaseTemplate via MKBGroupLootFrameTemplate, GroupLootFrame.xml:482,641)."
+entry = { name = "rollID", type = "number", attributes = { Nilable = true } }

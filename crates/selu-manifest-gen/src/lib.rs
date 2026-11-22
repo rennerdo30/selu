@@ -657,12 +657,13 @@ pub fn apply_overlay(m: &mut Manifest, text: &str) -> Result<()> {
         if list.rows.ty.is_empty() {
             return Err("list overlay needs a row widget type".into());
         }
-        // A build without this list (or its structure) has no such rows.
+        // A build without this list (or its data type) has no such rows.
         if !frame_identity(m, &list.owner)
-            || list
-                .data
-                .as_ref()
-                .is_some_and(|data| !m.tables.iter().any(|t| &t.name == data))
+            || list.data.as_ref().is_some_and(|data| {
+                !matches!(data.as_str(), "number" | "string" | "bool")
+                    && !m.tables.iter().any(|t| &t.name == data)
+                    && !m.widgets.iter().any(|w| &w.name == data)
+            })
         {
             continue;
         }
@@ -696,43 +697,55 @@ pub fn apply_overlay(m: &mut Manifest, text: &str) -> Result<()> {
 }
 /// Whether `owner` names one frame of this build: a frame global, or a keyed
 /// child path (`GossipFrame.GreetingPanel.ScrollBox`) recorded from the XML,
-/// including a child a frame global gets from its templates
-/// (`LootFrame.ScrollBox`).
+/// including children a frame or any ancestor gets from its templates
+/// (`LootFrame.ScrollBox`, `ProfessionsFrame.CraftingPage.RecipeList.ScrollBox`).
 fn frame_identity(m: &Manifest, owner: &str) -> bool {
-    if m.globals.iter().any(|g| g.name == owner) {
-        return true;
-    }
-    let Some((parent, key)) = owner.rsplit_once('.') else {
+    let mut parts = owner.split('.');
+    let Some(root) = parts.next() else {
         return false;
     };
-    let keyed = |element: &str| {
-        m.child_keys
-            .iter()
-            .any(|entry| entry.owner == element && entry.children.iter().any(|c| c.key == key))
+    let Some(global) = m.globals.iter().find(|g| g.name == root) else {
+        return false;
     };
-    if keyed(parent) {
-        return true;
+    let mut element = global.name.clone();
+    let mut templates = global.templates.clone();
+    for key in parts {
+        let lookup = |node: &str| {
+            m.child_keys
+                .iter()
+                .find(|entry| entry.owner == node)
+                .and_then(|entry| entry.children.iter().find(|c| c.key == key && !c.array))
+                .map(|c| {
+                    (
+                        c.element.clone().unwrap_or_else(|| format!("{node}.{key}")),
+                        c.templates.clone(),
+                    )
+                })
+        };
+        let mut found = lookup(&element);
+        if found.is_none() {
+            let mut pending = templates.clone();
+            let mut seen = BTreeSet::new();
+            while let Some(template) = pending.pop() {
+                if !seen.insert(template.clone()) {
+                    continue;
+                }
+                if let Some(hit) = lookup(&template) {
+                    found = Some(hit);
+                    break;
+                }
+                if let Some(d) = m.templates.iter().find(|t| t.name == template) {
+                    pending.extend(d.inherits.iter().cloned());
+                }
+            }
+        }
+        let Some((next_element, next_templates)) = found else {
+            return false;
+        };
+        element = next_element;
+        templates = next_templates;
     }
-    // A frame global's templates, and the templates they inherit.
-    let mut pending: Vec<String> = m
-        .globals
-        .iter()
-        .find(|g| g.name == parent)
-        .map(|g| g.templates.clone())
-        .unwrap_or_default();
-    let mut seen = BTreeSet::new();
-    while let Some(template) = pending.pop() {
-        if !seen.insert(template.clone()) {
-            continue;
-        }
-        if keyed(&template) {
-            return true;
-        }
-        if let Some(d) = m.templates.iter().find(|t| t.name == template) {
-            pending.extend(d.inherits.iter().cloned());
-        }
-    }
-    false
+    true
 }
 pub fn encode(m: &mut Manifest) -> Result<Vec<u8>> {
     detect_frame_families(m);
@@ -861,11 +874,32 @@ mod tests {
             }],
         });
         apply_overlay(&mut m, &field("InboxFrame.Inset", "number")).unwrap();
+        // A nested child reached through a child's template (`InboxFrame.Inset.ScrollBox`).
+        m.child_keys.push(selu_manifest::ChildKeys {
+            owner: "ListTemplate".into(),
+            children: vec![selu_manifest::ChildKey {
+                key: "ScrollBox".into(),
+                ty: "Frame".into(),
+                templates: vec![],
+                element: None,
+                array: false,
+            }],
+        });
+        m.child_keys[1].children[0].templates = vec!["ListTemplate".into()];
+        apply_overlay(&mut m, &field("InboxFrame.Inset.ScrollBox", "number")).unwrap();
         let owners: Vec<_> = m.member_fields.iter().map(|f| f.owner.as_str()).collect();
-        assert_eq!(owners, ["InboxFrame", "InboxFrame.ScrollBox", "InboxFrame.Inset"]);
+        assert_eq!(
+            owners,
+            [
+                "InboxFrame",
+                "InboxFrame.ScrollBox",
+                "InboxFrame.Inset",
+                "InboxFrame.Inset.ScrollBox"
+            ]
+        );
         m.member_fields.clear();
-        // A list's rows and element data; a build without the list or the
-        // structure gets none.
+        // A list's rows and element data (structure, primitive, or widget); a build
+        // without the list or the data type gets none.
         let list = |owner: &str, data: &str| {
             format!(
                 "[[lists]]\nowner='{owner}'\ndata='{data}'\nevidence='source'\nnote='pin abc file.lua:1'\nrows={{ type='Button', templates=['RowTemplate'] }}"
@@ -873,6 +907,10 @@ mod tests {
         };
         apply_overlay(&mut m, &list("InboxFrame.ScrollBox", "RowData")).unwrap();
         assert!(m.lists.is_empty());
+        apply_overlay(&mut m, &list("InboxFrame.Inset.ScrollBox", "number")).unwrap();
+        assert_eq!(m.lists.len(), 1);
+        assert_eq!(m.lists[0].data.as_deref(), Some("number"));
+        m.lists.clear();
         m.tables
             .push(serde_json::from_str(r#"{"name":"RowData","type":"Structure"}"#).unwrap());
         apply_overlay(&mut m, &list("InboxFrame.ScrollBox", "RowData")).unwrap();
