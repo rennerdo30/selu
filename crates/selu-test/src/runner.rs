@@ -292,7 +292,7 @@ struct Job {
     file: String,
     chunk: String,
     lua: String,
-    maps: Vec<selu_sourcemap::SourceMap>,
+    file_map: selu_sourcemap::SourceMap,
 }
 
 /// What every file's session shares, read-only.
@@ -303,7 +303,96 @@ struct Shared<'a> {
     addon: &'a std::path::Path,
     name: &'a str,
     sources: &'a [String],
+    module_maps: &'a [selu_sourcemap::SourceMap],
     blizzard_ui: &'a Option<crate::client_assets::UiSource>,
+}
+
+/// Conservative AST check: returns `false` only when every `describe`/`test`
+/// call in `program` has a string-literal name and no resulting test path can
+/// match `filter`. Dynamic names or indirect calls conservatively return `true`
+/// so a matching test is never skipped.
+fn file_may_match_filter(program: &selu_syntax::Program, filter: &str) -> bool {
+    fn walk_block(
+        stmts: &[selu_syntax::Stmt],
+        prefix: &mut Vec<String>,
+        filter: &str,
+        matched: &mut bool,
+        dynamic: &mut bool,
+    ) {
+        for stmt in stmts {
+            walk_stmt(stmt, prefix, filter, matched, dynamic);
+            if *matched || *dynamic {
+                return;
+            }
+        }
+    }
+    fn walk_stmt(
+        stmt: &selu_syntax::Stmt,
+        prefix: &mut Vec<String>,
+        filter: &str,
+        matched: &mut bool,
+        dynamic: &mut bool,
+    ) {
+        if *matched || *dynamic {
+            return;
+        }
+        selu_syntax::visit::child_stmts_and_exprs(stmt, &mut |child| match child {
+            selu_syntax::visit::Child::Stmt(s) => walk_stmt(s, prefix, filter, matched, dynamic),
+            selu_syntax::visit::Child::Expr(e) => walk_expr(e, prefix, filter, matched, dynamic),
+        });
+    }
+    fn walk_expr(
+        expr: &selu_syntax::Expr,
+        prefix: &mut Vec<String>,
+        filter: &str,
+        matched: &mut bool,
+        dynamic: &mut bool,
+    ) {
+        use selu_syntax::{ExprKind, FnBody};
+        if *matched || *dynamic {
+            return;
+        }
+        if let ExprKind::Call { callee, args } = &expr.kind
+            && let ExprKind::Ident(name) = &callee.kind
+            && matches!(name.as_str(), "describe" | "test")
+        {
+            let Some(ExprKind::Str(label)) = args.first().map(|a| &a.kind) else {
+                *dynamic = true;
+                return;
+            };
+            prefix.push(label.clone());
+            if name == "test" {
+                if prefix.join(" > ").contains(filter) {
+                    *matched = true;
+                }
+            } else if let Some(body) = args.get(1) {
+                match &body.kind {
+                    ExprKind::Function {
+                        body: FnBody::Block(stmts),
+                        ..
+                    } => walk_block(stmts, prefix, filter, matched, dynamic),
+                    ExprKind::Function {
+                        body: FnBody::Expr(expr),
+                        ..
+                    } => walk_expr(expr, prefix, filter, matched, dynamic),
+                    _ => {
+                        *dynamic = true;
+                    }
+                }
+            }
+            prefix.pop();
+            return;
+        }
+        selu_syntax::visit::child_exprs_and_stmts(expr, &mut |child| match child {
+            selu_syntax::visit::Child::Expr(e) => walk_expr(e, prefix, filter, matched, dynamic),
+            selu_syntax::visit::Child::Stmt(s) => walk_stmt(s, prefix, filter, matched, dynamic),
+        });
+    }
+    let mut prefix = Vec::new();
+    let mut matched = false;
+    let mut dynamic = false;
+    walk_block(&program.stmts, &mut prefix, filter, &mut matched, &mut dynamic);
+    matched || dynamic
 }
 
 type FileResult = Result<Vec<TestResult>, RunError>;
@@ -336,11 +425,17 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
         })
         .ok_or_else(|| build_error("SELU0620: select one target"))?;
     let mut roots = Vec::new();
+    let mut selected_files = Vec::new();
     for file in &files {
         let source =
             std::fs::read_to_string(options.project_dir.join(file)).map_err(build_error)?;
         let program =
             selu_syntax::parse(file, &source).map_err(|d| build_error(d.render(&source)))?;
+        if let Some(filter) = options.filter.as_deref()
+            && !file_may_match_filter(&program, filter)
+        {
+            continue;
+        }
         for stmt in &program.stmts {
             if let selu_syntax::StmtKind::Import { from, .. } = &stmt.kind {
                 let key = test_import_key(file, from)
@@ -348,6 +443,13 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
                 roots.push(key);
             }
         }
+        selected_files.push(file.clone());
+    }
+    if selected_files.is_empty() {
+        return Ok(Report {
+            target: Some(target),
+            results: vec![],
+        });
     }
     project::build_tests(
         &options.project_dir,
@@ -425,11 +527,12 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
         addon: &addon,
         name,
         sources: &sources,
+        module_maps: &module_maps,
         blizzard_ui: &blizzard_ui,
     };
-    let total = files.len();
+    let total = selected_files.len();
     let workers = worker_count(options.jobs, total);
-    let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
+    let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<Job>(workers * 2);
     let job_rx = std::sync::Mutex::new(job_rx);
     let (done_tx, done_rx) = std::sync::mpsc::channel::<(usize, FileResult)>();
     let compiled = std::thread::scope(|scope| -> Result<(), RunError> {
@@ -466,16 +569,8 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
         // Compile here while the workers run earlier files. A compile error
         // stops handing out files; files already handed out finish.
         let mut compiled = Ok(());
-        for (index, file) in files.iter().enumerate() {
-            match compile_file(
-                options,
-                &tests_target,
-                &exports,
-                name,
-                &module_maps,
-                index,
-                file,
-            ) {
+        for (index, file) in selected_files.iter().enumerate() {
+            match compile_file(options, &tests_target, &exports, name, index, file) {
                 Ok(job) => {
                     if job_tx.send(job).is_err() {
                         break;
@@ -488,6 +583,9 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
             }
         }
         drop(job_tx);
+        drop(tests_target);
+        drop(test_manifest);
+        drop(exports);
         compiled
     });
     drop(done_tx);
@@ -512,7 +610,6 @@ fn compile_file(
     tests_target: &selu_check::PreparedTarget,
     exports: &BTreeMap<String, selu_check::ModuleExports>,
     name: &str,
-    module_maps: &[selu_sourcemap::SourceMap],
     index: usize,
     file: &str,
 ) -> Result<Job, RunError> {
@@ -554,14 +651,13 @@ fn compile_file(
     let lowered =
         selu_lower::lower_module(&program, tests_target.manifest(), &checked.types, bindings);
     let chunk = format!("{file}.lua");
-    let mut maps = vec![lowered.source_map(&chunk, file, &source)];
-    maps.extend(module_maps.iter().cloned());
+    let file_map = lowered.source_map(&chunk, file, &source);
     Ok(Job {
         index,
         file: file.to_string(),
         chunk,
         lua: lowered.lua,
-        maps,
+        file_map,
     })
 }
 
@@ -573,15 +669,22 @@ fn run_file(shared: Shared, job: Job) -> FileResult {
         addon,
         name,
         sources,
+        module_maps,
         blizzard_ui,
     } = shared;
     let Job {
         file,
         chunk,
         lua: lowered_lua,
-        maps,
+        file_map,
         ..
     } = job;
+    let map_failure = |path: Vec<String>, e: mlua::Error, s: &Rc<RefCell<Session>>| {
+        let mut maps = Vec::with_capacity(module_maps.len() + 1);
+        maps.push(file_map.clone());
+        maps.extend(module_maps.iter().cloned());
+        failure(&file, path, e, &maps, s)
+    };
     let mut clock = Clock::new();
     let mut results = Vec::new();
     let session = Rc::new(RefCell::new(
@@ -622,11 +725,9 @@ fn run_file(shared: Shared, job: Job) -> FileResult {
             .borrow_mut()
             .load_blizzard_ui(source, roots.as_deref(), |_| {})
         {
-            results.push(failure(
-                &file,
+            results.push(map_failure(
                 vec!["setup".into()],
                 mlua::Error::runtime(format!("Blizzard UI did not load: {e}")),
-                &maps,
                 &session,
             ));
             return Ok(results);
@@ -637,7 +738,7 @@ fn run_file(shared: Shared, job: Job) -> FileResult {
     let setup = loaded.and_then(|_| session.borrow_mut().login());
     let setup_failures = session.borrow().sim().ctx().runtime_failures();
     if let Err(error) = setup.and_then(|_| failures_result(setup_failures)) {
-        results.push(failure(&file, vec!["setup".into()], error, &maps, &session));
+        results.push(map_failure(vec!["setup".into()], error, &session));
         return Ok(results);
     }
     clock.mark(&format!("{file} addon load"));
@@ -662,13 +763,7 @@ fn run_file(shared: Shared, job: Job) -> FileResult {
     registration_failures.extend(session.borrow().sim().ctx().runtime_failures());
     let load = load.and_then(|_| failures_result(registration_failures));
     if let Err(e) = load {
-        results.push(failure(
-            &file,
-            vec!["registration".into()],
-            e,
-            &maps,
-            &session,
-        ));
+        results.push(map_failure(vec!["registration".into()], e, &session));
         return Ok(results);
     }
     let boot_notes = gaps(&session);
@@ -707,7 +802,7 @@ fn run_file(shared: Shared, job: Job) -> FileResult {
                 not_simulated: gaps(&session),
                 replay: None,
             }),
-            Err(e) => results.push(failure(&file, path, e, &maps, &session)),
+            Err(e) => results.push(map_failure(path, e, &session)),
         }
         let mut notes = boot_notes.clone();
         notes.extend(registrations.borrow().notes.clone());
@@ -1631,6 +1726,25 @@ mod scenario_tests {
             .exec()
             .unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn filter_prefilter_matches_nested_literals_and_keeps_dynamic_files() {
+        let p = selu_syntax::parse(
+            "t.test.selu",
+            r#"describe("M10 Skins", () => { test("minimap shape", () => {}); });"#,
+        )
+        .unwrap();
+        assert!(file_may_match_filter(&p, "M10 Skins"));
+        assert!(file_may_match_filter(&p, "M10 Skins > minimap"));
+        assert!(!file_may_match_filter(&p, "M11 System"));
+
+        let dyn_p = selu_syntax::parse(
+            "dyn.test.selu",
+            r#"for (const name of ["a", "b"]) { test(name, () => {}); }"#,
+        )
+        .unwrap();
+        assert!(file_may_match_filter(&dyn_p, "anything"));
     }
 }
 
