@@ -223,6 +223,15 @@ const CONTRACTS: &[(u32, &str)] = &[
         39,
         "631f05437c973de3a33a040f0e1ce43cee3d9ff404dbdf0a8bd83f56b4178b30",
     ),
+    // Blizzard UI Skins (M10) Forever overlays: EventRegistry/CVarCallbackRegistry
+    // SeluCallbackRegistry, HUD/unit/action-bar/chat/world-map/objective-tracker/mail/dialog
+    // Lua fields, divider/header/POI pools, PowerBarColor, CHAT_FRAME_TEXTURES,
+    // DEFAULT_CHATFRAME_COLOR, ACTIONBAR_HOTKEY_FONT_COLOR, PartyFrameMixin.GetPartyMemberFrame,
+    // and GameDialogMixin.GetButton1..4.
+    (
+        40,
+        "68eec8d327997080f86fd221ed041cf0cf89a8ffb05c09385abce89fcd8f9a4e",
+    ),
 ];
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>, accept: fn(&Path) -> bool) {

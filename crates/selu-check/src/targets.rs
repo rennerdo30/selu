@@ -10,6 +10,14 @@ pub struct Availability {
     names: std::sync::Arc<Vec<std::collections::HashSet<String>>>,
     namespaces: std::sync::Arc<std::collections::HashSet<String>>,
 }
+fn is_widget_global(m: &Manifest, name: &str) -> bool {
+    m.globals.iter().any(|g| {
+        g.name == name
+            && g.ty
+                .as_deref()
+                .is_some_and(|ty| m.widgets.iter().any(|w| w.name == ty))
+    })
+}
 impl Availability {
     pub(crate) fn manifests(&self) -> &[Manifest] {
         &self.targets
@@ -22,9 +30,12 @@ impl Availability {
                 let mut names = std::collections::HashSet::new();
                 for f in &m.functions {
                     for (i, _) in f.name.match_indices('.') {
-                        namespaces.insert(f.name[..i].to_string());
+                        let prefix = &f.name[..i];
+                        if !is_widget_global(m, prefix) {
+                            namespaces.insert(prefix.to_string());
+                        }
                         if f.available {
-                            names.insert(f.name[..i].to_string());
+                            names.insert(prefix.to_string());
                         }
                     }
                     if f.available {
@@ -43,6 +54,7 @@ impl Availability {
                 names
             })
             .collect();
+        namespaces.retain(|ns| !targets.iter().all(|m| is_widget_global(m, ns)));
         Self {
             targets: std::sync::Arc::new(targets.to_vec()),
             names: std::sync::Arc::new(names),
@@ -59,6 +71,9 @@ impl Availability {
     }
 }
 pub fn namespace(m: &Manifest, n: &str) -> bool {
+    if is_widget_global(m, n) {
+        return false;
+    }
     m.functions.iter().any(|f| {
         f.name.len() > n.len() && f.name.starts_with(n) && f.name.as_bytes()[n.len()] == b'.'
     }) || n == "Enum" && !m.enums.is_empty()

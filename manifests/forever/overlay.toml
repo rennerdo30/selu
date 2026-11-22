@@ -1969,3 +1969,231 @@ name = "GAMEPAD_LABEL"
 type = "string"
 evidence = "source"
 note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SettingsDefinitions_Shared/Gamepad.lua:269 `Settings.RegisterVerticalLayoutCategory(GAMEPAD_LABEL)` registers the Controller settings category under Blizzard's localized `GAMEPAD_LABEL` global string."
+
+# Extraction 40: Blizzard UI Skins (M10): callback registries, HUD/unit/action-bar/chat/
+# world-map/objective-tracker/mail/dialog Lua fields, pools, globals and accessors.
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ChatFrameBase/Mainline/FloatingChatFrame.lua:23,860 and Blizzard_UnitFrame/Mainline/PowerBarColorUtil.lua:17 RGB color record `{ r, g, b }`."
+entry = { name = "SeluRgbColor", type = "Structure", attributes = { SeluClosed = true }, fields = [{ name = "r", type = "number", attributes = { Nilable = false } }, { name = "g", type = "number", attributes = { Nilable = false } }, { name = "b", type = "number", attributes = { Nilable = false } }] }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ChatFrameBase/Mainline/FloatingChatFrame.lua:43 `CHAT_FRAME_TEXTURES` is an array of texture-suffix strings."
+entry = { name = "SeluStringList", type = "table", attributes = { InnerType = "string" } }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/PowerBarColorUtil.lua:17 `PowerBarColor` maps power token strings (and indices) to `{ r, g, b }` color tables."
+entry = { name = "SeluPowerBarColorMap", type = "table", attributes = { KeyType = "string", InnerType = "SeluRgbColor" } }
+
+[[widgets]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIWidgets/Blizzard_UIWidgetManager.xml:63 `UIWidgetContainerTemplate` frame registered with `UIWidgetManager`."
+entry = { name = "SeluUIWidgetContainer", type = "ScriptObject", inherits = ["Frame"], attributes = { SeluTemplates = ["UIWidgetContainerTemplate"] } }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIWidgets/Blizzard_UIWidgetManager.lua:262 `UIWidgetContainerMixin.widgetFrames` maps widgetID numbers to widget frames."
+entry = { name = "SeluWidgetFrameMap", type = "table", attributes = { KeyType = "number", InnerType = "Frame" } }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIWidgets/Blizzard_UIWidgetManager.lua:637,641 `UIWidgetManager.registeredWidgetContainers` maps registered UIWidgetContainerTemplate frames to `true`."
+entry = { name = "SeluWidgetContainerMap", type = "table", attributes = { KeyType = "SeluUIWidgetContainer", InnerType = "bool" } }
+
+[[tables]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXMLBase/CallbackRegistry.lua:112 callback invoked by `CallbackRegistryMixin:RegisterCallback(event, func, owner)`."
+entry = { name = "SeluCallbackRegistryFunc", type = "CallbackType", arguments = [] }
+
+[[widgets]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXMLBase/CallbackRegistry.lua:112 global callback registry object (`CreateFromMixins(CallbackRegistryMixin)`), invoked with colon method syntax."
+entry = { name = "SeluCallbackRegistry", type = "ScriptObject", inherits = [] }
+
+[[methods]]
+widget = "SeluCallbackRegistry"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXMLBase/CallbackRegistry.lua:112 `CallbackRegistryMixin:RegisterCallback(event, func, owner, ...)` registers a callback executed via `secureexecuterange` (:200-204)."
+entry = { name = "RegisterCallback", type = "Function", arguments = [{ name = "event", type = "cstring", attributes = { Nilable = false } }, { name = "func", type = "SeluCallbackRegistryFunc", attributes = { Nilable = false } }, { name = "owner", type = "", attributes = { Nilable = true } }], returns = [] }
+
+[[globals]]
+name = "EventRegistry"
+type = "SeluCallbackRegistry"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXMLBase/GlobalCallbackRegistry.lua:1 `EventRegistry = CreateFromMixins(CallbackRegistryMixin)`."
+
+[[globals]]
+name = "CVarCallbackRegistry"
+type = "SeluCallbackRegistry"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_SharedXMLBase/CvarUtil.lua:114,290 `CVarCallbackRegistry = Mixin(CreateFrame(\"Frame\"), CVarCallbackRegistry)` inheriting `CallbackRegistryMixin`."
+
+[[globals]]
+name = "CHAT_FRAME_TEXTURES"
+type = "SeluStringList"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ChatFrameBase/Mainline/FloatingChatFrame.lua:43 `CHAT_FRAME_TEXTURES` lists the texture-name suffixes Blizzard creates for each chat frame."
+
+[[globals]]
+name = "DEFAULT_CHATFRAME_COLOR"
+type = "SeluRgbColor"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ChatFrameBase/Mainline/FloatingChatFrame.lua:23 `DEFAULT_CHATFRAME_COLOR = {r = 0, g = 0, b = 0}`."
+
+[[globals]]
+name = "PowerBarColor"
+type = "SeluPowerBarColorMap"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/PowerBarColorUtil.lua:17 `PowerBarColor = {}` maps power tokens to `{ r, g, b }` tables."
+
+[[globals]]
+name = "ACTIONBAR_HOTKEY_FONT_COLOR"
+type = "SourceObject_CreateColor"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ActionBar/Shared/ActionButton.lua:645,1294,1305 `hotkey:SetVertexColor(ACTIONBAR_HOTKEY_FONT_COLOR:GetRGB())`."
+
+[[fields]]
+owner = "StackSplitFrame"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_FrameXML/Mainline/StackSplitFrame.lua:117,131 `self.isMultiStack` records whether StackSplitFrame is open in multi-stack mode."
+entry = { name = "isMultiStack", type = "bool", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "TargetFrameMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/TargetFrame.lua:721 `self.spellbar = spellbar` attaches the TargetFrameSpellBar StatusBar."
+entry = { name = "spellbar", type = "StatusBar", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "TargetFrameMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/TargetFrame.lua:743 `self.totFrame = frame` attaches the TargetofTargetFrameTemplate button."
+entry = { name = "totFrame", type = "Button", attributes = { SeluTemplates = ["TargetofTargetFrameTemplate"], Nilable = true } }
+
+[[fields]]
+owner = "TargetofTargetFrameTemplate"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/UnitFrame.lua:30 `UnitFrame_Initialize` sets `self.unit = unit`."
+entry = { name = "unit", type = "string", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "PartyMemberFrameTemplate"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/UnitFrame.lua:30 `UnitFrame_Initialize` sets `self.unit = unit`."
+entry = { name = "unit", type = "string", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "UIWidgetManager"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIWidgets/Blizzard_UIWidgetManager.lua:637 `self.registeredWidgetContainers = {}`."
+entry = { name = "registeredWidgetContainers", type = "SeluWidgetContainerMap", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "UIWidgetContainerMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIWidgets/Blizzard_UIWidgetManager.lua:262 `self.widgetFrames = {}`."
+entry = { name = "widgetFrames", type = "SeluWidgetFrameMap", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "InboxFrame"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_MailFrame/MailFrame.lua:25 `InboxFrame.pageNum = 1` tracks the current 1-based inbox page."
+entry = { name = "pageNum", type = "number", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "QuestLogScrollFrameMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UIPanels_Game/Mainline/QuestMapFrame.lua:1238 `self.headerFramePool = CreateFramePool(\"BUTTON\", contentsFrame, \"QuestLogHeaderTemplate\")`."
+entry = { name = "headerFramePool", type = "W3SecureFramePool_Button", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "POIButtonOwnerMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_POIButton/POIButtonOwner.lua:11 `self.buttonPool = CreateFramePool(\"Button\", self, \"POIButtonTemplate\", HideAndClearAnchorsWithReset)`."
+entry = { name = "buttonPool", type = "W3SecureFramePool_Button", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "ObjectiveTrackerBlockMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ObjectiveTracker/Blizzard_ObjectiveTrackerQuestPOIBlock.lua:39 `self.poiButton = button` attaches the quest POI button on a tracker block."
+entry = { name = "poiButton", type = "Button", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "ChatTabTemplate"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ChatFrameBase/Mainline/FloatingChatFrame.lua:860 `chatTab.selectedColorTable = { r = info.r, g = info.g, b = info.b }`."
+entry = { name = "selectedColorTable", type = "SeluRgbColor", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "ActionBarMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ActionBar/Shared/ActionBar.lua:7,41 `self.actionButtons = {}` populated with each bar's ActionButtonTemplate-inheriting CheckButton."
+entry = { name = "actionButtons", type = "table", attributes = { InnerType = "CheckButton", SeluTemplates = ["ActionButtonTemplate"], Nilable = true } }
+
+[[fields]]
+owner = "MainActionBar"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ActionBar/Shared/MainActionBar.lua:123 `self.HorizontalDividersPool = CreateFramePool(\"FRAME\", self, \"HorizontalDividerTemplate\")`."
+entry = { name = "HorizontalDividersPool", type = "W3SecureFramePool_Frame", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "MainActionBar"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ActionBar/Shared/MainActionBar.lua:124 `self.VerticalDividersPool = CreateFramePool(\"FRAME\", self, \"VerticalDividerTemplate\")`."
+entry = { name = "VerticalDividersPool", type = "W3SecureFramePool_Frame", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "StatusTrackingBarContainerMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_StatusTrackingBar/Mainline/StatusTrackingManagerOverrides.lua:100 `self.HorizontalDividersPool = CreateFramePool(\"FRAME\", self, \"StatusBarDividerTemplate\")`."
+entry = { name = "HorizontalDividersPool", type = "W3SecureFramePool_Frame", attributes = { Nilable = true } }
+
+[[fields]]
+owner = "StatusTrackingBarContainerMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_StatusTrackingBar/Shared/StatusTrackingManager.lua:160 `self.bars = {}` populated with StatusTrackingBarTemplate frames."
+entry = { name = "bars", type = "table", attributes = { InnerType = "Frame", SeluTemplates = ["StatusTrackingBarTemplate"], Nilable = true } }
+
+[[widgets]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/PartyFrameTemplates.xml:79 `PartyMemberFrameTemplate` button (`mixin=\"PartyMemberFrameMixin\"`) returned by `PartyFrameMixin:GetPartyMemberFrame`."
+entry = { name = "SeluPartyMemberFrame", type = "ScriptObject", inherits = ["Button"], attributes = { SeluTemplates = ["PartyMemberFrameTemplate"] } }
+
+[[methods]]
+widget = "SeluPartyMemberFrame"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/PartyMemberFrame.lua:128 `PartyMemberFrameMixin:ToPlayerArt()` restores player-art layout on a party member frame."
+entry = { name = "ToPlayerArt", type = "Function", arguments = [], returns = [] }
+
+[[methods]]
+widget = "SeluPartyMemberFrame"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Mainline/PartyMemberFrame.lua:118 `PartyMemberFrameMixin:UpdateArt()` switches between vehicle and player art on a party member frame."
+entry = { name = "UpdateArt", type = "Function", arguments = [], returns = [] }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_UnitFrame/Shared/PartyFrame.lua:80 `PartyFrameMixin:GetPartyMemberFrame(index)` returns the `index`-th PartyMemberFrameTemplate button or nil."
+entry = { name = "PartyFrameMixin.GetPartyMemberFrame", params = ["index"], evidence = "source", signature = { name = "GetPartyMemberFrame", type = "Function", arguments = [{ name = "index", type = "number", attributes = { Nilable = false } }], returns = [{ name = "frame", type = "SeluPartyMemberFrame", attributes = { Nilable = true } }], attributes = { file = "Blizzard_UnitFrame/Shared/PartyFrame.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_StaticPopup_Game/GameDialog.lua:583 `GameDialogMixin:GetButton1()` returns the first dialog button or nil."
+entry = { name = "GameDialogMixin.GetButton1", params = [], evidence = "source", signature = { name = "GetButton1", type = "Function", arguments = [], returns = [{ name = "button", type = "Button", attributes = { Nilable = true } }], attributes = { file = "Blizzard_StaticPopup_Game/GameDialog.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_StaticPopup_Game/GameDialog.lua:587 `GameDialogMixin:GetButton2()` returns the second dialog button or nil."
+entry = { name = "GameDialogMixin.GetButton2", params = [], evidence = "source", signature = { name = "GetButton2", type = "Function", arguments = [], returns = [{ name = "button", type = "Button", attributes = { Nilable = true } }], attributes = { file = "Blizzard_StaticPopup_Game/GameDialog.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_StaticPopup_Game/GameDialog.lua:591 `GameDialogMixin:GetButton3()` returns the third dialog button or nil."
+entry = { name = "GameDialogMixin.GetButton3", params = [], evidence = "source", signature = { name = "GetButton3", type = "Function", arguments = [], returns = [{ name = "button", type = "Button", attributes = { Nilable = true } }], attributes = { file = "Blizzard_StaticPopup_Game/GameDialog.lua" } } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_StaticPopup_Game/GameDialog.lua:595 `GameDialogMixin:GetButton4()` returns the fourth dialog button or nil."
+entry = { name = "GameDialogMixin.GetButton4", params = [], evidence = "source", signature = { name = "GetButton4", type = "Function", arguments = [], returns = [{ name = "button", type = "Button", attributes = { Nilable = true } }], attributes = { file = "Blizzard_StaticPopup_Game/GameDialog.lua" } } }

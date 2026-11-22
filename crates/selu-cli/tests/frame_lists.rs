@@ -116,6 +116,47 @@ function probe() {
   }
   const directCat = Settings.GetCategory("Gamepad");
   print(sup, mapped, directCat != null ? directCat.GetID() : null);
+  // Extraction 40: Blizzard UI Skins (M10) callback registries, HUD/unit/action-bar/chat/
+  // world-map/objective-tracker/mail/dialog overlays.
+  EventRegistry.RegisterCallback("CollectionsJournal.TabSet", () => {}, UIParent);
+  CVarCallbackRegistry.RegisterCallback("rotateMinimap", () => {}, UIParent);
+  const stackMulti: boolean? = StackSplitFrame.isMultiStack;
+  const pageNum: number? = InboxFrame.pageNum;
+  const spellbar: StatusBar? = TargetFrame.spellbar;
+  const tot = TargetFrame.totFrame;
+  const totUnit: string? = tot != null ? tot.unit : null;
+  const pm = PartyFrame.GetPartyMemberFrame(1);
+  if (pm != null) {
+    allowTaint("test", hook(pm, "ToPlayerArt", (_s) => {}));
+    allowTaint("test", hook(pm, "UpdateArt", (_s) => {}));
+    print(pm.unit);
+  }
+  const manaColor = PowerBarColor.get("MANA");
+  const [hr, hg, hb] = ACTIONBAR_HOTKEY_FONT_COLOR.GetRGB();
+  print(stackMulti, pageNum, spellbar, totUnit, manaColor != null ? manaColor.r : 0, hr, hg, hb);
+  print(DEFAULT_CHATFRAME_COLOR.r, CHAT_FRAME_TEXTURES.length);
+  const b1: Button? = StaticPopup1.GetButton1();
+  const b4: Button? = StaticPopup1.GetButton4();
+  print(b1, b4);
+  const containers = UIWidgetManager.registeredWidgetContainers;
+  if (containers != null) {
+    for (const [container, _ok] of containers) {
+      const frames = container.widgetFrames;
+      if (frames != null) {
+        for (const [id, f] of frames) { print(id, f); }
+      }
+    }
+  }
+  const hpool = QuestScrollFrame.headerFramePool;
+  if (hpool != null) { for (const [btn] of hpool.EnumerateActive()) { print(btn); } }
+  const bpool = QuestScrollFrame.Contents.buttonPool;
+  if (bpool != null) { for (const [btn] of bpool.EnumerateActive()) { print(btn); } }
+  const ab = MainActionBar.actionButtons;
+  if (ab != null) { for (const btn of ab) { allowTaint("test", hook(btn, "UpdateButtonArt", (_s) => {})); } }
+  const hdiv = MainActionBar.HorizontalDividersPool;
+  if (hdiv != null) { for (const [d] of hdiv.EnumerateActive()) { print(d); } }
+  const sbars = MainStatusTrackingBarContainer.bars;
+  if (sbars != null) { for (const b of sbars) { print(b.StatusBar); } }
 }
 probe();
 "#,
