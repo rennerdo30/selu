@@ -36,7 +36,7 @@ for _,name in ipairs({'GetBuildInfo','Mixin','CreateFromMixins','CopyTable','Get
     'securecall','securecallfunction','securecallmethod','secureexecuterange','CreateSecureDelegate','UnitHealthPercent','UnitPowerPercent',
     'GetChatWindowInfo','GetChatWindowSavedPosition','GetChatWindowSavedDimensions','GetTasksTable','GetNumAutoQuestPopUps','GetNumShapeshiftForms'}) do remember(_G,name,name) end
 for namespace,keys in pairs({C_UnitAuras={'GetAuraSlots','GetAuraDataByIndex','GetAuraDataBySlot','GetAuraDataByAuraInstanceID','GetPlayerAuraBySpellID','GetUnitAuras'},
-    C_CVar={'GetCVar','GetCVarBool','GetCVarNumber','SetCVar','AreCVarsLoaded','GetCVarDefault'},
+    C_CVar={'GetCVar','GetCVarBool','GetCVarNumber','SetCVar','AreCVarsLoaded','GetCVarDefault','GetCVarInfo'},
     C_EditMode={'GetLayouts'},
     C_GameRules={'GetActiveGameMode','IsStandard','IsWoWHack','IsPlunderstorm'},
     C_NamePlate={'GetNamePlateForUnit','GetNamePlates'},
@@ -141,6 +141,7 @@ C_CVar.GetCVar=GetCVar; C_CVar.GetCVarBool=GetCVarBool
 C_CVar.GetCVarNumber=GetCVarNumber; C_CVar.SetCVar=SetCVar
 function C_CVar.AreCVarsLoaded() return true end
 function C_CVar.GetCVarDefault(name) return GetCVar(name) end
+function C_CVar.GetCVarInfo(name) local v = GetCVar(name); return v, v, false, false, false, false, false end
 function UnitRace(unit) if unit=='player' then return 'Human','Human',1 end end
 function UnitEffectiveLevel(unit) return UnitLevel(unit) end
 -- UnitDocumentation marks this MayReturnNothing. The fake world has no

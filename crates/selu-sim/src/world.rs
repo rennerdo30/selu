@@ -911,6 +911,7 @@ C_CVar = rawget(_G, 'C_CVar') or {}
 C_CVar.GetCVar=GetCVar; C_CVar.GetCVarBool=GetCVarBool; C_CVar.GetCVarNumber=GetCVarNumber; C_CVar.SetCVar=SetCVar
 function C_CVar.AreCVarsLoaded() return true end
 function C_CVar.GetCVarDefault(name) return GetCVar(name) end
+function C_CVar.GetCVarInfo(name) local v = GetCVar(name); local locked = __selu_world_locked_cvars[name] == true; return v, v, false, false, locked, false, false end
 function time() return 946684800 + math.floor(GetTime()) end
 function date(format, timestamp)
  local t = timestamp or time()
