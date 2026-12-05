@@ -1,8 +1,8 @@
-# Selu agent rules
+# Selu — Agent Rules
 
-Read `E:/Development/AGENTS.md` and `E:/Development/general-agent-rules.md`
-first. These rules are specific to Selu and also apply to every brief written
-for a delegated job.
+Read E:/Development/AGENTS.md first. Linked worktrees read live repo rules from E:/Development/selu/AGENTS.md.
+
+These rules are specific to Selu and also apply to every brief written for a delegated job.
 
 ## No Lua interop with the game (owner, 2026-11-05; amended 2026-11-10)
 
