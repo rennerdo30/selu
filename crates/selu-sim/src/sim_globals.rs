@@ -554,16 +554,18 @@ pub fn install(lua: &Lua, ctx: &Ctx) -> SimResult<()> {
             |lua, (start, top, bottom): (Option<usize>, Option<usize>, Option<usize>)| {
                 let mut lines = Vec::new();
                 for level in start.unwrap_or(1)..1024 {
-                    let Some(frame) = lua.inspect_stack(level) else {
+                    let Some(line) = lua.inspect_stack(level, |frame| {
+                        let source = frame.source();
+                        format!(
+                            "{}:{}: in function '{}'",
+                            source.short_src.as_deref().unwrap_or("[C]"),
+                            frame.current_line().map(|l| l as isize).unwrap_or(-1),
+                            frame.names().name.as_deref().unwrap_or("?")
+                        )
+                    }) else {
                         break;
                     };
-                    let source = frame.source();
-                    lines.push(format!(
-                        "{}:{}: in function '{}'",
-                        source.short_src.as_deref().unwrap_or("[C]"),
-                        frame.curr_line(),
-                        frame.names().name.as_deref().unwrap_or("?")
-                    ));
+                    lines.push(line);
                 }
                 let top = top.unwrap_or(12).min(1024);
                 let bottom = bottom.unwrap_or(10).min(1024);

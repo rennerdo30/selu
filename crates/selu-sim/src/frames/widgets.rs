@@ -449,18 +449,20 @@ pub fn create(
         value: 0.0,
         min: 0.0,
         max: 1.0,
-        created_at: lua.inspect_stack(1).and_then(|d| {
-            let line = d.curr_line();
-            let source = d.source();
-            if line > 0 {
-                source.source.map(|chunk| crate::SourcePos {
-                    chunk: chunk.trim_start_matches('@').to_owned(),
-                    line: line as u32,
-                })
-            } else {
-                None
-            }
-        }),
+        created_at: lua
+            .inspect_stack(1, |d| {
+                let line = d.current_line()?;
+                let source = d.source();
+                if line > 0 {
+                    source.source.map(|chunk| crate::SourcePos {
+                        chunk: chunk.trim_start_matches('@').to_owned(),
+                        line: line as u32,
+                    })
+                } else {
+                    None
+                }
+            })
+            .flatten(),
     });
     {
         let mut a = a.borrow_mut();

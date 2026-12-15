@@ -232,6 +232,11 @@ const CONTRACTS: &[(u32, &str)] = &[
         40,
         "68eec8d327997080f86fd221ed041cf0cf89a8ffb05c09385abce89fcd8f9a4e",
     ),
+    // Bump mlua from 0.10 to 0.12 in selu-manifest-gen/Cargo.toml.
+    (
+        41,
+        "e7f33cc0822a9d5ef67574f75f60952ead755f632d15c5ec990a67b863ea9fec",
+    ),
 ];
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>, accept: fn(&Path) -> bool) {

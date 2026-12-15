@@ -1,6 +1,6 @@
 //! Simulator code gets private snapshots of Lua builtins. Addon code keeps
 //! the real mutable globals; this is not an addon sandbox or language API.
-use mlua::{Chunk, Function, Lua, Table, Value};
+use mlua::{chunk::Chunk, Function, Lua, Table, Value};
 const ENV: &str = "selu.host_environment";
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let globals = lua.globals();
