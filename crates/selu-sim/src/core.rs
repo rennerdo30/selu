@@ -688,7 +688,7 @@ pub(crate) fn target_thread(lua: &Lua, ctx: &Ctx, thread: Option<mlua::Thread>) 
     }
 }
 
-fn reject_stale(lua: &Lua, debug: &mlua::Debug<'_>) -> mlua::Result<()> {
+fn reject_stale(lua: &Lua, debug: &mlua::debug::Debug<'_>) -> mlua::Result<()> {
     let Some(ctx) = lua.app_data_ref::<Ctx>() else {
         return Ok(());
     };
@@ -696,7 +696,7 @@ fn reject_stale(lua: &Lua, debug: &mlua::Debug<'_>) -> mlua::Result<()> {
 }
 fn reject_stale_sources(
     sources: &Shared<HashSet<String>>,
-    debug: &mlua::Debug<'_>,
+    debug: &mlua::debug::Debug<'_>,
 ) -> mlua::Result<()> {
     let stale = lock(sources);
     // Lua source metadata allocates strings. Most VMs have never reloaded;
@@ -837,15 +837,21 @@ fn render_boundary_error(lua: &Lua, error: mlua::Value) -> mlua::Result<String> 
     // xpcall invokes its handler before unwinding the failing stack.
     text.push_str("\nstack traceback:");
     for level in 0..128 {
-        let Some(frame) = lua.inspect_stack(level) else {
+        let Some(entry) = lua.inspect_stack(level, |frame| {
+            let source = frame.source();
+            if source.what == "C" {
+                None
+            } else {
+                let name = source.short_src.as_deref().unwrap_or("?");
+                let line = frame.current_line().map(|l| l as isize).unwrap_or(-1);
+                Some(format!("\n\t{name}:{line}"))
+            }
+        }) else {
             break;
         };
-        let source = frame.source();
-        if source.what == "C" {
-            continue;
+        if let Some(entry) = entry {
+            text.push_str(&entry);
         }
-        let name = source.short_src.as_deref().unwrap_or("?");
-        text.push_str(&format!("\n\t{name}:{}", frame.curr_line()));
     }
     Ok(text)
 }
@@ -1056,11 +1062,7 @@ pub fn dispatch<R>(
 pub(crate) fn renew_callback_budget(ctx: &Ctx) {
     let mut b = ctx.budget.borrow_mut();
     if !b.exhausted {
-        // Each frame of a long advance gets its own allowance of callbacks
-        // and queued script transitions: a frame that shows and hides
-        // something every frame is not a runaway over many seconds.
         b.callbacks = 0;
-        b.pending_tasks = 0;
     }
 }
 
