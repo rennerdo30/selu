@@ -72,6 +72,12 @@ pub enum Command {
     Eval {
         code: String,
     },
+    /// Run Lua in the session and return the evaluated JSON result.
+    EvalValue {
+        code: String,
+    },
+    /// Return authoritative session diagnostics (errors, prints, logs, missing natives).
+    Diagnostics,
     Scenario {
         state: selu_sim::world::Scenario,
     },
@@ -151,6 +157,19 @@ pub enum Update {
     },
     Snapshot {
         snapshot: Box<Snapshot>,
+    },
+    /// Evaluated result from `Command::EvalValue`.
+    EvalResult {
+        value: serde_json::Value,
+    },
+    /// Authoritative session diagnostics from `Command::Diagnostics`.
+    Diagnostics {
+        load_errors: Vec<String>,
+        startup_errors: Vec<String>,
+        ui_errors: Vec<String>,
+        prints: Vec<String>,
+        logs: Vec<String>,
+        missing_natives: Vec<(String, u64)>,
     },
     /// A command failed; the session keeps running.
     Error {
@@ -238,6 +257,127 @@ fn to_value(session: &Session, arg: &Arg) -> Result<SimValue, String> {
     })
 }
 
+fn lua_value_to_json(val: &SimValue, depth: usize) -> serde_json::Value {
+    if depth >= 8 {
+        return serde_json::Value::String("<max depth>".into());
+    }
+    match val {
+        SimValue::Nil => serde_json::Value::Null,
+        SimValue::Boolean(b) => serde_json::Value::Bool(*b),
+        SimValue::Integer(i) => serde_json::Value::Number((*i).into()),
+        SimValue::Number(n) => serde_json::Number::from_f64(*n)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(n.to_string())),
+        SimValue::String(s) => {
+            serde_json::Value::String(String::from_utf8_lossy(&s.as_bytes()).into_owned())
+        }
+        SimValue::Table(tbl) => {
+            const MAX_ENTRIES: usize = 256;
+            let mut pairs = Vec::new();
+            for item in tbl.pairs::<SimValue, SimValue>().take(MAX_ENTRIES) {
+                let Ok((k, v)) = item else { continue };
+                pairs.push((k, v));
+            }
+            if pairs.is_empty() {
+                return serde_json::Value::Array(Vec::new());
+            }
+            // Check if keys form a contiguous 1..=N integer sequence.
+            let mut int_items: Vec<(usize, &SimValue)> = Vec::with_capacity(pairs.len());
+            let mut is_seq = true;
+            for (k, v) in &pairs {
+                let idx = match k {
+                    SimValue::Integer(i) if *i >= 1 => Some(*i as usize),
+                    SimValue::Number(n) if n.is_finite() && *n >= 1.0 && (*n).fract() == 0.0 => {
+                        Some(*n as usize)
+                    }
+                    _ => None,
+                };
+                if let Some(i) = idx {
+                    int_items.push((i, v));
+                } else {
+                    is_seq = false;
+                    break;
+                }
+            }
+            if is_seq {
+                int_items.sort_by_key(|(i, _)| *i);
+                if int_items
+                    .iter()
+                    .enumerate()
+                    .all(|(pos, (idx, _))| *idx == pos + 1)
+                {
+                    return serde_json::Value::Array(
+                        int_items
+                            .into_iter()
+                            .map(|(_, v)| lua_value_to_json(v, depth + 1))
+                            .collect(),
+                    );
+                }
+            }
+            let mut map = serde_json::Map::new();
+            for (k, v) in pairs {
+                let key = match k {
+                    SimValue::String(s) => String::from_utf8_lossy(&s.as_bytes()).into_owned(),
+                    SimValue::Integer(i) => i.to_string(),
+                    SimValue::Number(n) => n.to_string(),
+                    SimValue::Boolean(b) => b.to_string(),
+                    other => format!("{other:?}"),
+                };
+                map.insert(key, lua_value_to_json(&v, depth + 1));
+            }
+            serde_json::Value::Object(map)
+        }
+        SimValue::Function(_) => serde_json::Value::String("<function>".into()),
+        SimValue::Thread(_) => serde_json::Value::String("<thread>".into()),
+        _ => serde_json::Value::String("<userdata>".into()),
+    }
+}
+
+fn eval_with_result(session: &Session, code: &str) -> Result<serde_json::Value, String> {
+    if code.trim().is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    const RESULT_GLOBAL: &str = "__selu_agent_eval_ret";
+    let lua = session.sim().lua();
+    let expr_src = format!("return {code}");
+    let wrapped = if lua.load(&expr_src).into_function().is_ok() {
+        format!(
+            "{RESULT_GLOBAL} = (function(...) return {{ n = select('#', ...), ... }} end)((function() return {code}\nend)())"
+        )
+    } else if lua.load(code).into_function().is_ok() {
+        format!(
+            "{RESULT_GLOBAL} = (function(...) return {{ n = select('#', ...), ... }} end)((function()\n{code}\nend)())"
+        )
+    } else {
+        return session
+            .eval(code)
+            .map(|()| serde_json::Value::Null)
+            .map_err(|e| e.to_string());
+    };
+    let eval_res = session.eval(&wrapped).map_err(|e| e.to_string());
+    let globals = lua.globals();
+    let captured = globals.get::<SimValue>(RESULT_GLOBAL).ok();
+    let _ = globals.set(RESULT_GLOBAL, SimValue::Nil);
+    eval_res?;
+    let Some(SimValue::Table(tbl)) = captured else {
+        return Ok(serde_json::Value::Null);
+    };
+    let count: usize = tbl.raw_get::<usize>("n").unwrap_or(0);
+    if count == 0 {
+        return Ok(serde_json::Value::Null);
+    }
+    if count == 1 {
+        let v: SimValue = tbl.raw_get(1).unwrap_or(SimValue::Nil);
+        return Ok(lua_value_to_json(&v, 0));
+    }
+    let mut items = Vec::with_capacity(count);
+    for idx in 1..=count {
+        let v: SimValue = tbl.raw_get(idx).unwrap_or(SimValue::Nil);
+        items.push(lua_value_to_json(&v, 0));
+    }
+    Ok(serde_json::Value::Array(items))
+}
+
 /// Release-safe opt-in profiling gate (`SELU_STUDIO_PROFILE=1`).
 pub fn studio_profile_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -265,6 +405,8 @@ fn command_tag(command: &Command) -> &'static str {
         Command::MouseButton { .. } => "mouse_button",
         Command::Key { .. } => "key",
         Command::Eval { .. } => "eval",
+        Command::EvalValue { .. } => "eval_value",
+        Command::Diagnostics => "diagnostics",
         Command::Scenario { .. } => "scenario",
         Command::Snapshot => "snapshot",
         Command::PreviewSnapshot { .. } => "preview_snapshot",
@@ -442,6 +584,28 @@ fn run(
                 Ok(None)
             }
             Command::Eval { code } => session.eval(&code).map(|_| None).map_err(|e| e.to_string()),
+            Command::EvalValue { code } => {
+                eval_with_result(&session, &code).map(|value| Some(Update::EvalResult { value }))
+            }
+            Command::Diagnostics => {
+                let load_errors = session
+                    .default_ui_report()
+                    .map(|r| r.errors.clone())
+                    .unwrap_or_default();
+                let startup_errors = session.default_ui_startup_errors();
+                let ui_errors = session.ui_errors();
+                let prints = session.prints();
+                let logs = session.logs();
+                let missing_natives = session.missing_natives();
+                Ok(Some(Update::Diagnostics {
+                    load_errors,
+                    startup_errors,
+                    ui_errors,
+                    prints,
+                    logs,
+                    missing_natives,
+                }))
+            }
             Command::Scenario { state } => (|| -> selu_sim::SimResult<Option<Update>> {
                 let before = session.sim().bag_slot_counts()?;
                 let before_preset = session.sim().edit_mode_preset()?;
@@ -800,6 +964,45 @@ mod tests {
             panic!("expected tick snapshot: {ticked:?}");
         };
         assert!(after.time >= 0.25);
+    }
+
+    #[test]
+    fn eval_value_and_diagnostics_return_structured_results() {
+        let worker = Worker::spawn(SessionConfig::default());
+        let updates = worker.call(Command::EvalValue {
+            code: "1 + 2 -- trailing comment".into(),
+        });
+        assert!(
+            updates.contains(&Update::EvalResult {
+                value: serde_json::json!(3)
+            }),
+            "{updates:?}"
+        );
+
+        let updates = worker.call(Command::EvalValue {
+            code: "print('hi'); return { ok = true, items = { 10, 20 } }".into(),
+        });
+        assert!(
+            updates.contains(&Update::Prints {
+                lines: vec!["hi".into()]
+            }),
+            "{updates:?}"
+        );
+        assert!(
+            updates.contains(&Update::EvalResult {
+                value: serde_json::json!({ "ok": true, "items": [10, 20] })
+            }),
+            "{updates:?}"
+        );
+
+        let diag = worker.call(Command::Diagnostics);
+        let Some(Update::Diagnostics { prints, .. }) = diag
+            .iter()
+            .find(|u| matches!(u, Update::Diagnostics { .. }))
+        else {
+            panic!("expected diagnostics update: {diag:?}");
+        };
+        assert_eq!(prints, &vec!["hi".to_string()]);
     }
 
     #[test]

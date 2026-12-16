@@ -2,14 +2,17 @@
 //! decision 2).
 //!
 //! ```text
-//! selu-studio [--target product@build] [--manifest-dir dir | --manifest snapshot] [--project dir --selu exe] [--headless] [--no-client-assets | --client-install root] <addon folder>...
+//! selu-studio [--target product@build] [--manifest-dir dir | --manifest snapshot] [--project dir --selu exe] [--ui core|full|none] [--scenario toml] [--headless | --agent | --mcp] [--no-client-assets | --client-install root] [<addon folder>...]
 //! ```
 //!
 //! Opens the Studio window (`app.rs`). `--project` and `--selu` enable
 //! rebuild on save. `--headless` instead loads the addons, logs in, then
 //! reads one JSON [`Command`] per line from stdin and writes one JSON
-//! [`Update`] per line to stdout.
+//! [`Update`] per line to stdout. `--agent` and `--mcp` run Studio's real
+//! off-screen renderer in a persistent interactive session (JSON-lines or
+//! stdio JSON-RPC 2.0 MCP server).
 
+mod agent;
 mod app;
 mod editor;
 mod game;
@@ -25,13 +28,16 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: selu-studio [--target product@build] [--manifest-dir dir | --manifest snapshot] [--project dir --selu exe] [--headless] [--no-client-assets | --client-install root] <addon folder>...";
+const USAGE: &str = "usage: selu-studio [--target product@build] [--manifest-dir dir | --manifest snapshot] [--project dir --selu exe] [--ui core|full|none] [--scenario toml] [--headless | --agent | --mcp] [--no-client-assets | --client-install root] [<addon folder>...]";
 
 fn main() -> ExitCode {
     let mut target = None;
     let mut manifest_path = None;
     let mut manifest_dir = None;
     let mut headless = false;
+    let mut agent_mode: Option<agent::AgentMode> = None;
+    let mut ui_mode_override: Option<game::UiMode> = None;
+    let mut scenario_file: Option<PathBuf> = None;
     let mut no_client_assets = false;
     let mut client_install = None;
     let mut project = None;
@@ -61,6 +67,26 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--ui" => match args.next() {
+                Some(raw) => match agent::parse_ui_mode(&raw) {
+                    Ok(mode) => ui_mode_override = Some(mode),
+                    Err(e) => {
+                        eprintln!("selu-studio: {e}\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                },
+                None => {
+                    eprintln!("selu-studio: --ui needs a value (core, full, or none)\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--scenario" => match args.next() {
+                Some(p) => scenario_file = Some(PathBuf::from(p)),
+                None => {
+                    eprintln!("selu-studio: --scenario needs a path\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "--project" | "--selu" => match args.next() {
                 Some(v) if arg == "--project" => project = Some(PathBuf::from(v)),
                 Some(v) => selu = Some(PathBuf::from(v)),
@@ -81,6 +107,20 @@ fn main() -> ExitCode {
                 }
             },
             "--headless" => headless = true,
+            "--agent" => {
+                if agent_mode.is_some() {
+                    eprintln!("selu-studio: --agent and --mcp are mutually exclusive\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+                agent_mode = Some(agent::AgentMode::JsonLines);
+            }
+            "--mcp" => {
+                if agent_mode.is_some() {
+                    eprintln!("selu-studio: --agent and --mcp are mutually exclusive\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+                agent_mode = Some(agent::AgentMode::Mcp);
+            }
             "--list-games" => {
                 // Diagnostics: the game clients Run in Game would use.
                 let settings = game::Settings::load();
@@ -116,8 +156,12 @@ fn main() -> ExitCode {
             dir => addons.push(PathBuf::from(dir)),
         }
     }
-    // Headless mode needs an addon folder; GUI mode can open empty and let
-    // the user pick a project via File > Open Project (or Open Recent).
+    if headless && agent_mode.is_some() {
+        eprintln!("selu-studio: --headless cannot be combined with --agent or --mcp\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    // Headless mode needs an addon folder; GUI, --agent, and --mcp modes can
+    // open empty and load an addon later (via UI or `selu_launch`).
     if headless && addons.is_empty() {
         eprintln!("selu-studio: no addon folder given\n{USAGE}");
         return ExitCode::from(2);
@@ -144,20 +188,26 @@ fn main() -> ExitCode {
         }
         None => None,
     };
-    if manifest.is_none() && manifest_dir.is_some() && !addons.is_empty() {
-        let result = selu_manifest::resolution::discover(
-            manifest_dir.as_deref(),
-            &addons[0],
-            target.as_ref().map(std::slice::from_ref),
-        )
-        .and_then(|all| {
-            selu_manifest::resolution::select_checked_manifest(&all, target.as_deref()).cloned()
-        });
-        match result {
-            Ok(m) => manifest = Some(m),
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::FAILURE;
+    if manifest.is_none() && !addons.is_empty() {
+        if let Ok(Some(m)) =
+            selu_manifest::resolution::compiled_manifest_for_target(&addons[0], target.as_deref())
+        {
+            manifest = Some(m);
+        } else if manifest_dir.is_some() {
+            let result = selu_manifest::resolution::discover(
+                manifest_dir.as_deref(),
+                &addons[0],
+                target.as_ref().map(std::slice::from_ref),
+            )
+            .and_then(|all| {
+                selu_manifest::resolution::select_checked_manifest(&all, target.as_deref()).cloned()
+            });
+            match result {
+                Ok(m) => manifest = Some(m),
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
     }
@@ -204,6 +254,9 @@ fn main() -> ExitCode {
             target,
             project,
             selu,
+            ui_mode_override,
+            scenario_file,
+            agent_mode,
         };
         let mut native = eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
@@ -219,7 +272,7 @@ fn main() -> ExitCode {
                 ),
             ..Default::default()
         };
-        if std::env::var_os("SELU_STUDIO_SCREENSHOT").is_some() {
+        if agent_mode.is_some() || std::env::var_os("SELU_STUDIO_SCREENSHOT").is_some() {
             native.viewport = native
                 .viewport
                 .with_active(false)
@@ -247,7 +300,10 @@ fn main() -> ExitCode {
             .map(selu_manifest::Manifest::target_string)
     });
     let ui_install = client_install.clone();
-    let settings = game::Settings::load();
+    let mut settings = game::Settings::load();
+    if let Some(mode) = ui_mode_override {
+        settings.ui_mode = mode;
+    }
     let worker = Worker::spawn(SessionConfig {
         client_key_file: settings.active_key_file(),
         client_install,

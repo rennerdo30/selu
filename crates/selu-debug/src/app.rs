@@ -31,6 +31,12 @@ pub struct Options {
     pub project: Option<PathBuf>,
     /// The `selu` executable that builds the project.
     pub selu: Option<PathBuf>,
+    /// Optional UI mode override (`--ui core|full|none`).
+    pub ui_mode_override: Option<crate::game::UiMode>,
+    /// Optional scenario TOML file to apply before login (`--scenario`).
+    pub scenario_file: Option<PathBuf>,
+    /// Persistent off-screen agent/MCP driver mode (`--agent` / `--mcp`).
+    pub agent_mode: Option<crate::agent::AgentMode>,
 }
 
 /// What the Open Project dialog shows.
@@ -705,6 +711,12 @@ pub struct Studio {
     /// The window was asked to close with unsaved edits.
     confirm_close: bool,
     frame_profile: FrameProfile,
+    /// Last rendered game preview rectangle in logical egui coordinates.
+    last_game_rect: Option<ERect>,
+    /// Last window viewport size in logical egui points (for DPI-safe cropping).
+    last_viewport_size: Option<Vec2>,
+    /// Active persistent agent/MCP driver state (`--agent` / `--mcp`).
+    agent: Option<AgentState>,
 }
 
 impl Drop for Studio {
@@ -773,13 +785,54 @@ impl Studio {
             move || wakeup_ctx.request_repaint(),
         );
         let d_worker = t_worker.map(|t| t.elapsed());
-        let auto_rebuild = opts.project.is_some()
+        let agent_mode = opts.agent_mode;
+        let ui_mode_override = opts.ui_mode_override;
+        let scenario_file = opts.scenario_file.clone();
+        let auto_rebuild = agent_mode.is_none()
+            && opts.project.is_some()
             && (opts.selu.is_some() || opts.project.as_deref().is_some_and(plain_addon));
         let (opts_project, opts_selu, opts_target) =
             (opts.project.clone(), opts.selu.clone(), opts.target.clone());
         let t_editor = profile.then(std::time::Instant::now);
-        let editor = crate::editor::Editor::new(opts_project.clone(), opts_selu, opts_target, ctx);
+        let editor = crate::editor::Editor::new(
+            if agent_mode.is_some() {
+                None
+            } else {
+                opts_project.clone()
+            },
+            if agent_mode.is_some() {
+                None
+            } else {
+                opts_selu
+            },
+            opts_target,
+            ctx,
+        );
         let d_editor = t_editor.map(|t| t.elapsed());
+        let mut game_settings = crate::game::Settings::load();
+        if let Some(mode) = ui_mode_override {
+            game_settings.ui_mode = mode;
+        }
+        let agent = agent_mode.map(|mode| {
+            let incoming = crate::agent::spawn_stdin_reader(mode, ctx.clone());
+            let mut state = AgentState::new(incoming);
+            if let Some(addon_dir) = opts.addons.first() {
+                let is_selu = opts.project.as_deref().is_some_and(|p| !plain_addon(p))
+                    || selu_manifest::resolution::compiled_manifest_path(addon_dir).is_file();
+                state.launch_meta = Some(AgentLaunchMeta {
+                    addon: addon_display_name(addon_dir),
+                    addon_dir: addon_dir.clone(),
+                    kind: if is_selu { "selu" } else { "lua" }.to_string(),
+                    target: opts
+                        .manifest
+                        .as_ref()
+                        .map(selu_manifest::Manifest::target_string)
+                        .or_else(|| opts.target.clone()),
+                    ui_mode: game_settings.ui_mode,
+                });
+            }
+            state
+        });
         let mut studio = Studio {
             sources_stamp: opts.project.as_deref().and_then(sources_stamp),
             opts,
@@ -801,7 +854,7 @@ impl Studio {
             event_search: String::new(),
             build: None,
             build_failed: false,
-            game_settings: crate::game::Settings::load(),
+            game_settings,
             load_after_build: false,
             open_status: None,
             game_clients: Vec::new(),
@@ -827,7 +880,11 @@ impl Studio {
             tab: Tab::Problems,
             show_hidden: false,
             shots: channel(),
-            auto_shot: std::env::var_os("SELU_STUDIO_SCREENSHOT").map(|p| (PathBuf::from(p), 20)),
+            auto_shot: if agent_mode.is_some() {
+                None
+            } else {
+                std::env::var_os("SELU_STUDIO_SCREENSHOT").map(|p| (PathBuf::from(p), 20))
+            },
             scenario: Default::default(),
             edit_mode_available: false,
             scenario_token: "target".into(),
@@ -850,14 +907,17 @@ impl Studio {
             } else {
                 Side::Frames
             },
-            side_open: true,
-            panel_open: true,
-            preview_open: true,
+            side_open: agent_mode.is_none(),
+            panel_open: agent_mode.is_none(),
+            preview_open: agent_mode.is_none(),
             shortcuts_open: false,
             settings: None,
             editor,
             confirm_close: false,
             frame_profile: FrameProfile::default(),
+            last_game_rect: None,
+            last_viewport_size: None,
+            agent,
         };
         // Started with a project that has not built yet (`selu debug` after a
         // failed build): open it anyway, build here, load once it builds.
@@ -886,9 +946,11 @@ impl Studio {
         if std::env::var_os("SELU_STUDIO_OPEN_SETTINGS").is_some() {
             studio.open_settings();
         }
-        // Read-only scenario preload for automated release captures.
-        if let Some(path) = std::env::var_os("SELU_STUDIO_SCENARIO_FILE") {
-            match selu_sim::world::Scenario::load(std::path::Path::new(&path)) {
+        // Read-only scenario preload for automated release captures and `--scenario`.
+        if let Some(path) = scenario_file
+            .or_else(|| std::env::var_os("SELU_STUDIO_SCENARIO_FILE").map(PathBuf::from))
+        {
+            match selu_sim::world::Scenario::load(&path) {
                 Ok(state) => studio.send(Command::Scenario { state }),
                 Err(error) => studio.line(LineKind::Error, error),
             }
@@ -962,6 +1024,11 @@ impl Studio {
         while let Ok(update) = self.worker.updates.try_recv() {
             match update {
                 Update::Prints { lines } => {
+                    if let Some(agent) = &mut self.agent
+                        && agent.active.is_some()
+                    {
+                        agent.call_prints.extend(lines.iter().cloned());
+                    }
                     for l in lines {
                         self.line(LineKind::Print, l);
                     }
@@ -995,10 +1062,44 @@ impl Studio {
                     self.edit_mode_available = edit_mode_available;
                 }
                 Update::Snapshot { snapshot } => {
+                    if let Some(agent) = &mut self.agent
+                        && agent.active.is_some()
+                    {
+                        agent.call_snapshot = Some((*snapshot).clone());
+                    }
                     self.snap_cache.rebuild(&snapshot, self.show_hidden);
                     self.snapshot = Some(*snapshot);
                 }
+                Update::EvalResult { value } => {
+                    if let Some(agent) = &mut self.agent {
+                        agent.call_eval_result = Some(value);
+                    }
+                }
+                Update::Diagnostics {
+                    load_errors,
+                    startup_errors,
+                    ui_errors,
+                    prints,
+                    logs,
+                    missing_natives,
+                } => {
+                    if let Some(agent) = &mut self.agent {
+                        agent.call_diagnostics = Some(AgentDiagnostics {
+                            load_errors,
+                            startup_errors,
+                            ui_errors,
+                            prints,
+                            logs,
+                            missing_natives,
+                        });
+                    }
+                }
                 Update::Error { message } => {
+                    if let Some(agent) = &mut self.agent
+                        && agent.active.is_some()
+                    {
+                        agent.call_errors.push(message.clone());
+                    }
                     self.editor.runtime_error(&message);
                     self.line(LineKind::Error, message);
                 }
@@ -1344,6 +1445,7 @@ impl eframe::App for Studio {
         }
         let ctx = ui.ctx().clone();
         self.drain();
+        self.agent_poll_before_paint(&ctx);
         self.poll_build();
         if self.build.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1355,9 +1457,11 @@ impl eframe::App for Studio {
         }
         let d_drain_tick = t_frame.map(|t| t.elapsed()).unwrap_or_default();
         let t_chrome = profile.then(std::time::Instant::now);
-        self.global_shortcuts(&ctx);
-        self.close_guard(&ctx);
-        self.edge_resize(&ctx);
+        if self.agent.is_none() {
+            self.global_shortcuts(&ctx);
+            self.close_guard(&ctx);
+            self.edge_resize(&ctx);
+        }
         self.editor.ui_quick_open(&ctx);
         self.ui_games(&ctx);
         self.ui_confirm_replace(&ctx);
@@ -1465,24 +1569,29 @@ impl eframe::App for Studio {
                     d_editor_inspector += t_ed.map(|t| t.elapsed()).unwrap_or_default();
                 } else {
                     // No project: the game is the main view.
-                    egui::Panel::right("inspector")
-                        .resizable(true)
-                        .default_size(300.0)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(palette::PANEL)
-                                .inner_margin(egui::Margin::symmetric(10, 8)),
-                        )
-                        .show(ui, |ui| {
-                            let t_ins = profile.then(std::time::Instant::now);
-                            self.inspector(ui);
-                            d_editor_inspector += t_ins.map(|t| t.elapsed()).unwrap_or_default();
-                        });
+                    if self.agent.is_none() {
+                        egui::Panel::right("inspector")
+                            .resizable(true)
+                            .default_size(300.0)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(palette::PANEL)
+                                    .inner_margin(egui::Margin::symmetric(10, 8)),
+                            )
+                            .show(ui, |ui| {
+                                let t_ins = profile.then(std::time::Instant::now);
+                                self.inspector(ui);
+                                d_editor_inspector +=
+                                    t_ins.map(|t| t.elapsed()).unwrap_or_default();
+                            });
+                    }
+                    let margin = if self.agent.is_some() { 0 } else { 12 };
                     egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(palette::BG).inner_margin(12))
+                        .frame(egui::Frame::new().fill(palette::BG).inner_margin(margin))
                         .show(ui, |ui| self.screen(ui));
                 }
             });
+        self.agent_poll_after_paint(&ctx);
         if let Some(t_frame) = t_frame {
             self.frame_profile.record_frame(
                 self.snapshot.is_some(),
@@ -3813,11 +3922,8 @@ impl Studio {
             )
         };
         // The game world behind the UI.
-        painter.rect_filled(
-            ERect::from_min_size(origin, Vec2::new(uw, uh) * scale),
-            0.0,
-            Color32::from_rgb(28, 32, 40),
-        );
+        let game_rect = ERect::from_min_size(origin, Vec2::new(uw, uh) * scale);
+        painter.rect_filled(game_rect, 0.0, Color32::from_rgb(28, 32, 40));
         // Mask regions are inputs to texture compositing, never artwork.
         let fade = |r: &RegionSnapshot, c: Color32| {
             let a = r.alpha.clamp(0.0, 1.0) as f32 * if r.visible { 1.0 } else { 0.3 };
@@ -4227,7 +4333,9 @@ impl Studio {
             self.frame_profile.cur_glyph_quads = text_timing.glyph_quads;
             self.frame_profile.cur_ordered = ordered.len();
         }
-        if !events.is_empty() {
+        self.last_game_rect = Some(game_rect);
+        self.last_viewport_size = Some(ui.ctx().content_rect().size());
+        if self.agent.is_none() && !events.is_empty() {
             self.send(Command::PreviewInput {
                 events,
                 include_hidden: self.show_hidden,
@@ -4773,6 +4881,1122 @@ impl Studio {
                         }
                     });
             });
+    }
+}
+
+struct AgentLaunchMeta {
+    addon: String,
+    addon_dir: PathBuf,
+    kind: String,
+    target: Option<String>,
+    ui_mode: crate::game::UiMode,
+}
+
+struct AgentDiagnostics {
+    load_errors: Vec<String>,
+    startup_errors: Vec<String>,
+    ui_errors: Vec<String>,
+    prints: Vec<String>,
+    logs: Vec<String>,
+    missing_natives: Vec<(String, u64)>,
+}
+
+struct AgentShotOutcome {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    cropped: bool,
+}
+
+type AgentShotResult = Result<AgentShotOutcome, String>;
+
+enum WaitKind {
+    Launch,
+    Slash {
+        commands_run: usize,
+    },
+    Input {
+        action: &'static str,
+        resolved_point: Option<(f64, f64)>,
+        frame: Option<String>,
+    },
+    Fire {
+        event: String,
+    },
+    AdvanceTime,
+    Eval,
+    Snapshot(crate::agent::SnapshotArgs),
+    Logs {
+        clear: bool,
+    },
+    Reload,
+}
+
+enum ActiveAgentCall {
+    WaitingWorker {
+        kind: WaitKind,
+        reply: Sender<crate::agent::AgentReply>,
+    },
+    WaitingScreenshot {
+        path: PathBuf,
+        crop_game: bool,
+        wait_frames: u8,
+        sent: bool,
+        reply: Sender<crate::agent::AgentReply>,
+    },
+}
+
+struct AgentState {
+    incoming: Receiver<crate::agent::AgentEnvelope>,
+    active: Option<ActiveAgentCall>,
+    shots: (Sender<AgentShotResult>, Receiver<AgentShotResult>),
+    logs_cursor: crate::agent::LogsCursor,
+    launch_meta: Option<AgentLaunchMeta>,
+    close_after_reply: bool,
+    call_prints: Vec<String>,
+    call_errors: Vec<String>,
+    call_eval_result: Option<serde_json::Value>,
+    call_diagnostics: Option<AgentDiagnostics>,
+    call_snapshot: Option<Snapshot>,
+}
+
+impl AgentState {
+    fn new(incoming: Receiver<crate::agent::AgentEnvelope>) -> Self {
+        Self {
+            incoming,
+            active: None,
+            shots: channel(),
+            logs_cursor: crate::agent::LogsCursor::default(),
+            launch_meta: None,
+            close_after_reply: false,
+            call_prints: Vec::new(),
+            call_errors: Vec::new(),
+            call_eval_result: None,
+            call_diagnostics: None,
+            call_snapshot: None,
+        }
+    }
+
+    fn reset_call_buffers(&mut self) {
+        self.call_prints.clear();
+        self.call_errors.clear();
+        self.call_eval_result = None;
+        self.call_diagnostics = None;
+        self.call_snapshot = None;
+    }
+}
+
+fn addon_display_name(dir: &Path) -> String {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut tocs: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("toc"))
+                    .then(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                    .flatten()
+            })
+            .collect();
+        tocs.sort();
+        if let Some(stem) = tocs.into_iter().next() {
+            return stem;
+        }
+    }
+    dir.file_name()
+        .map_or_else(|| "addon".into(), |n| n.to_string_lossy().into_owned())
+}
+
+fn resolve_built_addon_for_target(project: &Path, target: Option<&str>) -> Option<PathBuf> {
+    if let Some(target) = target {
+        let product = target.split('@').next().unwrap_or(target);
+        let dist = project.join("dist");
+        if let Ok(entries) = std::fs::read_dir(&dist) {
+            let mut candidates: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                            !n.starts_with('.') && n.ends_with(&format!("-{product}"))
+                        })
+                        && std::fs::read_dir(p).is_ok_and(|mut d| {
+                            d.any(|e| {
+                                e.is_ok_and(|e| {
+                                    e.path()
+                                        .extension()
+                                        .is_some_and(|x| x.eq_ignore_ascii_case("toc"))
+                                })
+                            })
+                        })
+                })
+                .collect();
+            candidates.sort();
+            if let Some(found) = candidates.into_iter().next() {
+                return Some(found);
+            }
+        }
+    }
+    built_addon(project)
+}
+
+fn has_compiled_manifest(addon_dir: &Path) -> bool {
+    let mut path = selu_manifest::resolution::compiled_manifest_path(addon_dir);
+    if path.is_file() {
+        return true;
+    }
+    path.set_extension("json");
+    path.is_file()
+}
+
+fn resolve_manifest_for_target(
+    manifests_dir: &Path,
+    addon_dir: &Path,
+    target: &str,
+) -> Option<selu_manifest::Manifest> {
+    let target_owned = target.to_string();
+    if let Ok(all) = selu_manifest::resolution::discover(
+        Some(manifests_dir),
+        addon_dir,
+        Some(std::slice::from_ref(&target_owned)),
+    ) && let Ok(m) = selu_manifest::resolution::select_checked_manifest(&all, Some(target))
+    {
+        return Some(m.clone());
+    }
+    let all = selu_manifest::load_manifest_dir(manifests_dir).ok()?;
+    let spec = selu_manifest::TargetSpec::parse(target).ok()?;
+    selu_manifest::resolve(&spec, &all).ok().cloned()
+}
+
+impl Studio {
+    fn agent_poll_before_paint(&mut self, ctx: &egui::Context) {
+        if self.agent.is_none() {
+            return;
+        }
+        // Complete any in-flight worker-backed agent call once the worker drains.
+        let ready_to_finish = self.in_flight == 0
+            && self
+                .agent
+                .as_ref()
+                .is_some_and(|a| matches!(a.active, Some(ActiveAgentCall::WaitingWorker { .. })));
+        if ready_to_finish {
+            self.agent_finish_worker_call();
+        }
+        // Wait for startup commands or an active call to finish before starting a new call.
+        if self.in_flight > 0
+            || self
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.active.is_some() || a.close_after_reply)
+        {
+            return;
+        }
+        // Pull the next pending request from stdin.
+        loop {
+            let next = self.agent.as_mut().and_then(|a| a.incoming.try_recv().ok());
+            let Some(env) = next else {
+                break;
+            };
+            match env {
+                crate::agent::AgentEnvelope::Shutdown => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    break;
+                }
+                crate::agent::AgentEnvelope::Call { request, reply } => {
+                    self.agent_start_call(request, reply, ctx);
+                    if self
+                        .agent
+                        .as_ref()
+                        .is_some_and(|a| a.active.is_some() || a.close_after_reply)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn agent_poll_after_paint(&mut self, ctx: &egui::Context) {
+        let Some(agent) = self.agent.as_mut() else {
+            return;
+        };
+        if agent.close_after_reply {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        // Deliver any finished screenshot callback.
+        if let Ok(shot_result) = agent.shots.1.try_recv()
+            && let Some(ActiveAgentCall::WaitingScreenshot { reply, .. }) = agent.active.take()
+        {
+            let response = match shot_result {
+                Ok(out) => crate::agent::AgentReply::ok(serde_json::json!({
+                    "ok": true,
+                    "path": out.path.display().to_string(),
+                    "width": out.width,
+                    "height": out.height,
+                    "cropped": out.cropped,
+                })),
+                Err(err) => crate::agent::AgentReply::err(err),
+            };
+            let _ = reply.send(response);
+            ctx.request_repaint();
+            return;
+        }
+
+        let Some(ActiveAgentCall::WaitingScreenshot {
+            path,
+            crop_game,
+            wait_frames,
+            sent,
+            ..
+        }) = agent.active.as_mut()
+        else {
+            return;
+        };
+        if *wait_frames > 0 {
+            *wait_frames -= 1;
+            ctx.request_repaint();
+            return;
+        }
+        if !*sent {
+            *sent = true;
+            let path = path.clone();
+            let crop_game = *crop_game;
+            let game_rect = self.last_game_rect;
+            let viewport_size = self.last_viewport_size;
+            let tx = agent.shots.0.clone();
+            let repaint = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |image| {
+                    let [w, h] = image.size;
+                    let crop = if crop_game {
+                        game_rect
+                            .zip(viewport_size)
+                            .and_then(|(g, v)| crate::agent::compute_crop_rect(g, v, w, h))
+                    } else {
+                        None
+                    };
+                    let outcome = crate::agent::crop_and_encode_png(image.as_raw(), w, h, crop)
+                        .and_then(|(out_w, out_h, png)| {
+                            if let Some(parent) = path.parent()
+                                && !parent.as_os_str().is_empty()
+                            {
+                                std::fs::create_dir_all(parent).map_err(|e| {
+                                    format!("cannot create directory {}: {e}", parent.display())
+                                })?;
+                            }
+                            std::fs::write(&path, png)
+                                .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+                            Ok(AgentShotOutcome {
+                                path: path.clone(),
+                                width: out_w,
+                                height: out_h,
+                                cropped: crop.is_some(),
+                            })
+                        });
+                    let _ = tx.send(outcome);
+                    repaint.request_repaint();
+                }),
+            ));
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(25));
+        }
+    }
+
+    fn agent_start_call(
+        &mut self,
+        request: crate::agent::AgentRequest,
+        reply: Sender<crate::agent::AgentReply>,
+        ctx: &egui::Context,
+    ) {
+        use crate::agent::{AgentReply, AgentRequest, InputAction};
+        if let Some(agent) = self.agent.as_mut() {
+            agent.reset_call_buffers();
+        }
+        match request {
+            AgentRequest::Close => {
+                let _ = reply.send(AgentReply::ok(serde_json::json!({
+                    "ok": true,
+                    "closed": true,
+                })));
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.close_after_reply = true;
+                }
+                ctx.request_repaint();
+            }
+            AgentRequest::Launch(args) => {
+                if let Err(err) = self.agent_start_launch(args, reply) {
+                    // Reply already sent inside helper when Err is returned? No, helper returns Err with reply intact.
+                    let (reply, msg) = err;
+                    let _ = reply.send(AgentReply::err(msg));
+                }
+            }
+            AgentRequest::Slash(args) => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                let count = args.commands.len();
+                for line in args.commands {
+                    self.send(Command::Slash { line });
+                }
+                if args.advance_seconds > 0.0 {
+                    self.send(Command::AdvanceTime {
+                        seconds: args.advance_seconds,
+                    });
+                }
+                self.send(Command::PreviewSnapshot {
+                    include_hidden: false,
+                });
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::Slash {
+                            commands_run: count,
+                        },
+                        reply,
+                    });
+                }
+            }
+            AgentRequest::Input(args) => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                let Some(snap) = self.snapshot.as_ref() else {
+                    let _ = reply.send(AgentReply::err(
+                        "no live snapshot available yet; call selu_launch first",
+                    ));
+                    return;
+                };
+                let resolve_point = || -> Result<(f64, f64), String> {
+                    if let Some(ref name) = args.frame {
+                        crate::agent::resolve_frame_center(snap, name, args.offset_x, args.offset_y)
+                    } else if let (Some(x), Some(y)) = (args.x, args.y) {
+                        Ok((x + args.offset_x, y + args.offset_y))
+                    } else {
+                        Err("pointer input requires either 'frame' or 'x' and 'y'".into())
+                    }
+                };
+                let (action_name, resolved_point, events) = match args.action {
+                    InputAction::Hover => match resolve_point() {
+                        Ok((x, y)) => ("hover", Some((x, y)), vec![PreviewInput::Hover { x, y }]),
+                        Err(e) => {
+                            let _ = reply.send(AgentReply::err(e));
+                            return;
+                        }
+                    },
+                    InputAction::Click => match resolve_point() {
+                        Ok((x, y)) => (
+                            "click",
+                            Some((x, y)),
+                            vec![
+                                PreviewInput::Hover { x, y },
+                                PreviewInput::MouseButton {
+                                    x,
+                                    y,
+                                    button: args.button.clone(),
+                                    down: true,
+                                },
+                                PreviewInput::MouseButton {
+                                    x,
+                                    y,
+                                    button: args.button.clone(),
+                                    down: false,
+                                },
+                            ],
+                        ),
+                        Err(e) => {
+                            let _ = reply.send(AgentReply::err(e));
+                            return;
+                        }
+                    },
+                    InputAction::MouseDown => match resolve_point() {
+                        Ok((x, y)) => (
+                            "mouse_down",
+                            Some((x, y)),
+                            vec![
+                                PreviewInput::Hover { x, y },
+                                PreviewInput::MouseButton {
+                                    x,
+                                    y,
+                                    button: args.button.clone(),
+                                    down: true,
+                                },
+                            ],
+                        ),
+                        Err(e) => {
+                            let _ = reply.send(AgentReply::err(e));
+                            return;
+                        }
+                    },
+                    InputAction::MouseUp => match resolve_point() {
+                        Ok((x, y)) => (
+                            "mouse_up",
+                            Some((x, y)),
+                            vec![PreviewInput::MouseButton {
+                                x,
+                                y,
+                                button: args.button.clone(),
+                                down: false,
+                            }],
+                        ),
+                        Err(e) => {
+                            let _ = reply.send(AgentReply::err(e));
+                            return;
+                        }
+                    },
+                    InputAction::Drag => {
+                        let start = match resolve_point() {
+                            Ok(pt) => pt,
+                            Err(e) => {
+                                let _ = reply.send(AgentReply::err(e));
+                                return;
+                            }
+                        };
+                        let end = if let Some(ref to_frame) = args.to_frame {
+                            match crate::agent::resolve_frame_center(snap, to_frame, 0.0, 0.0) {
+                                Ok(pt) => pt,
+                                Err(e) => {
+                                    let _ = reply.send(AgentReply::err(e));
+                                    return;
+                                }
+                            }
+                        } else if let (Some(tx), Some(ty)) = (args.to_x, args.to_y) {
+                            (tx, ty)
+                        } else {
+                            (
+                                start.0 + args.dx.unwrap_or(0.0),
+                                start.1 + args.dy.unwrap_or(0.0),
+                            )
+                        };
+                        (
+                            "drag",
+                            Some(start),
+                            vec![PreviewInput::Drag {
+                                from: start,
+                                to: end,
+                            }],
+                        )
+                    }
+                    InputAction::Wheel => match resolve_point() {
+                        Ok((x, y)) => (
+                            "wheel",
+                            Some((x, y)),
+                            vec![PreviewInput::Wheel {
+                                x,
+                                y,
+                                delta: args.delta,
+                            }],
+                        ),
+                        Err(e) => {
+                            let _ = reply.send(AgentReply::err(e));
+                            return;
+                        }
+                    },
+                    InputAction::Key => {
+                        let key = args.key.clone().unwrap_or_default();
+                        let evs = match args.down {
+                            Some(down) => vec![PreviewInput::Key { key, down }],
+                            None => vec![
+                                PreviewInput::Key {
+                                    key: key.clone(),
+                                    down: true,
+                                },
+                                PreviewInput::Key { key, down: false },
+                            ],
+                        };
+                        ("key", None, evs)
+                    }
+                    InputAction::TypeText => (
+                        "type_text",
+                        None,
+                        vec![PreviewInput::Text(args.text.clone().unwrap_or_default())],
+                    ),
+                };
+                self.send(Command::Input { events });
+                if args.advance_seconds > 0.0 {
+                    self.send(Command::AdvanceTime {
+                        seconds: args.advance_seconds,
+                    });
+                }
+                self.send(Command::PreviewSnapshot {
+                    include_hidden: false,
+                });
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::Input {
+                            action: action_name,
+                            resolved_point,
+                            frame: args.frame,
+                        },
+                        reply,
+                    });
+                }
+            }
+            AgentRequest::Fire(args) => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                let event_name = args.event.clone();
+                self.send(Command::Fire {
+                    event: args.event,
+                    args: args.args,
+                });
+                if args.advance_seconds > 0.0 {
+                    self.send(Command::AdvanceTime {
+                        seconds: args.advance_seconds,
+                    });
+                }
+                self.send(Command::PreviewSnapshot {
+                    include_hidden: false,
+                });
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::Fire { event: event_name },
+                        reply,
+                    });
+                }
+            }
+            AgentRequest::AdvanceTime { seconds } => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                self.send(Command::AdvanceTime { seconds });
+                self.send(Command::PreviewSnapshot {
+                    include_hidden: false,
+                });
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::AdvanceTime,
+                        reply,
+                    });
+                }
+            }
+            AgentRequest::Eval { code } => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                self.send(Command::EvalValue { code });
+                self.send(Command::PreviewSnapshot {
+                    include_hidden: false,
+                });
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::Eval,
+                        reply,
+                    });
+                }
+            }
+            AgentRequest::Snapshot(args) => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                if args.visible_only {
+                    self.send(Command::PreviewSnapshot {
+                        include_hidden: false,
+                    });
+                } else {
+                    self.send(Command::Snapshot);
+                }
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::Snapshot(args),
+                        reply,
+                    });
+                }
+            }
+            AgentRequest::Screenshot { path, crop_game } => {
+                if !self.sim_ready() || self.snapshot.is_none() {
+                    let _ = reply.send(AgentReply::err(
+                        "no rendered frame available; call selu_launch first",
+                    ));
+                    return;
+                }
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingScreenshot {
+                        path,
+                        crop_game,
+                        wait_frames: 2,
+                        sent: false,
+                        reply,
+                    });
+                }
+                ctx.request_repaint();
+            }
+            AgentRequest::Logs { clear } => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                self.send(Command::Diagnostics);
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::Logs { clear },
+                        reply,
+                    });
+                }
+            }
+            AgentRequest::Reload { advance_seconds } => {
+                if !self.sim_ready() {
+                    let _ =
+                        reply.send(AgentReply::err("no active session; call selu_launch first"));
+                    return;
+                }
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.logs_cursor.reset();
+                }
+                self.send(Command::Reload);
+                if advance_seconds > 0.0 {
+                    self.send(Command::AdvanceTime {
+                        seconds: advance_seconds,
+                    });
+                }
+                self.send(Command::PreviewSnapshot {
+                    include_hidden: false,
+                });
+                self.send(Command::Diagnostics);
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.active = Some(ActiveAgentCall::WaitingWorker {
+                        kind: WaitKind::Reload,
+                        reply,
+                    });
+                }
+            }
+        }
+    }
+
+    fn agent_start_launch(
+        &mut self,
+        args: crate::agent::LaunchArgs,
+        reply: Sender<crate::agent::AgentReply>,
+    ) -> Result<(), (Sender<crate::agent::AgentReply>, String)> {
+        if !args.path.exists() {
+            return Err((
+                reply,
+                format!("path does not exist: {}", args.path.display()),
+            ));
+        }
+        let scenario = match &args.scenario_file {
+            Some(path) => match selu_sim::world::Scenario::load(path) {
+                Ok(s) => Some(s),
+                Err(e) => return Err((reply, format!("cannot load scenario_file: {e}"))),
+            },
+            None => None,
+        };
+
+        let (kind, project_dir, addon_dir) = if plain_addon(&args.path) {
+            let k = if has_compiled_manifest(&args.path) {
+                "selu"
+            } else {
+                "lua"
+            };
+            (k.to_string(), None, args.path.clone())
+        } else if let Some(proj) = find_project(&args.path) {
+            if plain_addon(&proj) {
+                let k = if has_compiled_manifest(&proj) {
+                    "selu"
+                } else {
+                    "lua"
+                };
+                (k.to_string(), None, proj)
+            } else {
+                let mut built = resolve_built_addon_for_target(&proj, args.target.as_deref());
+                if args.build || built.is_none() {
+                    let selu = crate::agent::find_sibling_selu(self.opts.selu.as_deref());
+                    let mut cmd = std::process::Command::new(&selu);
+                    cmd.arg("build").arg(&proj);
+                    if let Some(ref t) = args.target {
+                        cmd.arg("--target").arg(t);
+                    }
+                    if let Some(ref mdir) = args.manifest_dir {
+                        cmd.arg("--manifest-dir").arg(mdir);
+                    }
+                    let output = match cmd.output() {
+                        Ok(o) => o,
+                        Err(e) => {
+                            return Err((
+                                reply,
+                                format!("cannot invoke {} build: {e}", selu.display()),
+                            ));
+                        }
+                    };
+                    if !output.status.success() {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        return Err((
+                            reply,
+                            format!(
+                                "selu build failed (exit {:?}): {}{}",
+                                output.status.code(),
+                                stderr.trim(),
+                                if stdout.trim().is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("\n{}", stdout.trim())
+                                }
+                            ),
+                        ));
+                    }
+                    built = resolve_built_addon_for_target(&proj, args.target.as_deref());
+                }
+                let Some(dir) = built else {
+                    return Err((
+                        reply,
+                        format!(
+                            "no built addon with a .toc file found in {}",
+                            proj.join("dist").display()
+                        ),
+                    ));
+                };
+                ("selu".to_string(), Some(proj), dir)
+            }
+        } else {
+            return Err((
+                reply,
+                format!(
+                    "{} contains neither a Selu project (selu.toml) nor a WoW addon (.toc)",
+                    args.path.display()
+                ),
+            ));
+        };
+
+        let anchor = project_dir.as_deref().unwrap_or(&addon_dir);
+        let manifests_dir = crate::agent::discover_manifests(
+            args.manifest_dir
+                .as_deref()
+                .or(self.opts.manifest_dir.as_deref()),
+            anchor,
+        );
+
+        let compiled = selu_manifest::resolution::compiled_manifest_for_target(
+            &addon_dir,
+            args.target.as_deref(),
+        )
+        .ok()
+        .flatten();
+
+        let manifest = if let Some(m) = compiled {
+            Some(m)
+        } else if let Some(ref requested) = args.target {
+            manifests_dir
+                .as_deref()
+                .and_then(|mdir| resolve_manifest_for_target(mdir, &addon_dir, requested))
+        } else if let Some(ref proj) = project_dir
+            && let Some(pt) = crate::editor::complete::project_target(proj)
+        {
+            manifests_dir
+                .as_deref()
+                .and_then(|mdir| resolve_manifest_for_target(mdir, &addon_dir, &pt))
+        } else {
+            manifests_dir
+                .as_deref()
+                .and_then(|mdir| addon_manifest(&addon_dir, mdir, None))
+        };
+
+        let resolved_target = manifest
+            .as_ref()
+            .map(selu_manifest::Manifest::target_string)
+            .or_else(|| args.target.clone())
+            .or_else(|| {
+                project_dir
+                    .as_deref()
+                    .and_then(crate::editor::complete::project_target)
+            });
+
+        // Update options in memory only (never persist to studio.toml).
+        self.opts.addons = vec![addon_dir.clone()];
+        self.opts.manifest = manifest;
+        self.opts.target = resolved_target.clone();
+        if args.manifest_dir.is_some() {
+            self.opts.manifest_dir = args.manifest_dir.clone();
+        }
+        self.opts.no_client_assets = args.no_client_assets;
+        self.opts.client_install = args.client_install.clone();
+        self.game_settings.ui_mode = args.ui_mode;
+
+        self.agent_restart_session(scenario, args.advance_seconds);
+
+        let addon_name = addon_display_name(&addon_dir);
+        if let Some(agent) = self.agent.as_mut() {
+            agent.logs_cursor.reset();
+            agent.launch_meta = Some(AgentLaunchMeta {
+                addon: addon_name,
+                addon_dir,
+                kind,
+                target: resolved_target,
+                ui_mode: args.ui_mode,
+            });
+            agent.active = Some(ActiveAgentCall::WaitingWorker {
+                kind: WaitKind::Launch,
+                reply,
+            });
+        }
+        Ok(())
+    }
+
+    fn agent_restart_session(
+        &mut self,
+        scenario: Option<selu_sim::world::Scenario>,
+        advance_seconds: f64,
+    ) {
+        let target = self
+            .opts
+            .manifest
+            .as_ref()
+            .map(selu_manifest::Manifest::target_string)
+            .or_else(|| self.opts.target.clone());
+        let client_install = self.effective_client_install(target.as_deref());
+        if self.opts.client_install.is_none() {
+            self.opts.client_install = client_install.clone();
+        }
+        let mut assets = selu_sim::assets::Resolver::default();
+        if let Some(root) = &client_install
+            && let Some(target) = target.as_deref()
+            && assets
+                .open_client_with_keys(
+                    root,
+                    target.split('@').next().unwrap_or_default(),
+                    self.game_settings.active_key_file().as_deref(),
+                )
+                .is_ok()
+        {
+            assets.prefetch_client();
+        }
+        for root in &self.opts.addons {
+            assets.add_addon(root.clone());
+        }
+        self.assets = assets;
+        self.textures.clear();
+        let wakeup_ctx = self.repaint.clone();
+        self.worker = Worker::spawn_with_wakeup(
+            SessionConfig {
+                client_key_file: self.game_settings.active_key_file(),
+                client_install: self.opts.client_install.clone(),
+                manifest: self.opts.manifest.clone(),
+                target: self.opts.target.clone(),
+                trace: true,
+                ..SessionConfig::default()
+            },
+            move || {
+                if let Some(ctx) = &wakeup_ctx {
+                    ctx.request_repaint();
+                }
+            },
+        );
+        self.in_flight = 0;
+        self.snapshot = None;
+        self.snap_cache.clear();
+        if let Some(state) = scenario {
+            self.send(Command::Scenario { state });
+        }
+        self.queue_default_ui();
+        for dir in self.opts.addons.clone() {
+            self.send(Command::LoadAddon { dir });
+        }
+        self.send(Command::Login);
+        if advance_seconds > 0.0 {
+            self.send(Command::AdvanceTime {
+                seconds: advance_seconds,
+            });
+        }
+        self.send(Command::PreviewSnapshot {
+            include_hidden: false,
+        });
+        self.send(Command::Diagnostics);
+    }
+
+    fn agent_finish_worker_call(&mut self) {
+        use crate::agent::AgentReply;
+        let Some(agent) = self.agent.as_mut() else {
+            return;
+        };
+        let Some(ActiveAgentCall::WaitingWorker { kind, reply }) = agent.active.take() else {
+            return;
+        };
+        let prints = std::mem::take(&mut agent.call_prints);
+        let errors = std::mem::take(&mut agent.call_errors);
+        let eval_result = agent.call_eval_result.take();
+        let diagnostics = agent.call_diagnostics.take();
+        let call_snap = agent.call_snapshot.take();
+        let snap_ref = call_snap.as_ref().or(self.snapshot.as_ref());
+        let regions_count = snap_ref.map_or(0, |s| s.regions.len());
+        let sim_time = snap_ref.map_or(0.0, |s| s.time);
+
+        let response = match kind {
+            WaitKind::Launch => {
+                let mut load_errors = diagnostics
+                    .as_ref()
+                    .map(|d| d.load_errors.clone())
+                    .unwrap_or_default();
+                load_errors.extend(errors.iter().cloned());
+                let startup_errors = diagnostics
+                    .as_ref()
+                    .map(|d| d.startup_errors.clone())
+                    .unwrap_or_default();
+                let meta = agent.launch_meta.as_ref();
+                let ok = errors.is_empty();
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "addon": meta.map(|m| m.addon.as_str()).unwrap_or(""),
+                    "addon_dir": meta.map(|m| m.addon_dir.display().to_string()).unwrap_or_default(),
+                    "kind": meta.map(|m| m.kind.as_str()).unwrap_or("lua"),
+                    "target": meta.and_then(|m| m.target.as_deref()),
+                    "ui_mode": meta.map(|m| crate::agent::ui_mode_str(m.ui_mode)).unwrap_or("core"),
+                    "load_errors": load_errors,
+                    "startup_errors": startup_errors,
+                    "regions_count": regions_count,
+                });
+                if ok {
+                    AgentReply::ok(payload)
+                } else {
+                    AgentReply::err_with_payload(errors.join("; "), payload)
+                }
+            }
+            WaitKind::Slash { commands_run } => {
+                let ok = errors.is_empty();
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "commands_run": commands_run,
+                    "time": sim_time,
+                    "errors": errors,
+                    "prints": prints,
+                    "regions_count": regions_count,
+                });
+                if ok {
+                    AgentReply::ok(payload)
+                } else {
+                    AgentReply::err_with_payload("slash command raised an error", payload)
+                }
+            }
+            WaitKind::Input {
+                action,
+                resolved_point,
+                frame,
+            } => {
+                let ok = errors.is_empty();
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "action": action,
+                    "resolved_point": resolved_point.map(|(x, y)| serde_json::json!([x, y])),
+                    "frame": frame,
+                    "errors": errors,
+                    "prints": prints,
+                    "regions_count": regions_count,
+                });
+                if ok {
+                    AgentReply::ok(payload)
+                } else {
+                    AgentReply::err_with_payload("input action raised an error", payload)
+                }
+            }
+            WaitKind::Fire { event } => {
+                let ok = errors.is_empty();
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "event": event,
+                    "errors": errors,
+                    "prints": prints,
+                    "regions_count": regions_count,
+                });
+                if ok {
+                    AgentReply::ok(payload)
+                } else {
+                    AgentReply::err_with_payload("event handler raised an error", payload)
+                }
+            }
+            WaitKind::AdvanceTime => {
+                let ok = errors.is_empty();
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "time": sim_time,
+                    "errors": errors,
+                    "prints": prints,
+                    "regions_count": regions_count,
+                });
+                if ok {
+                    AgentReply::ok(payload)
+                } else {
+                    AgentReply::err_with_payload("timer/update raised an error", payload)
+                }
+            }
+            WaitKind::Eval => {
+                let ok = errors.is_empty();
+                let first_error = errors
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "eval failed".into());
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "result": eval_result.unwrap_or(serde_json::Value::Null),
+                    "prints": prints,
+                    "errors": errors,
+                });
+                if ok {
+                    AgentReply::ok(payload)
+                } else {
+                    AgentReply::err_with_payload(first_error, payload)
+                }
+            }
+            WaitKind::Snapshot(args) => match snap_ref {
+                Some(snap) => AgentReply::ok(crate::agent::format_snapshot_result(snap, &args)),
+                None => AgentReply::err("no snapshot available"),
+            },
+            WaitKind::Logs { clear } => match diagnostics {
+                Some(diag) => {
+                    let (ui_errors, prints, logs) = agent.logs_cursor.slice_and_maybe_clear(
+                        &diag.ui_errors,
+                        &diag.prints,
+                        &diag.logs,
+                        clear,
+                    );
+                    let missing_natives: Vec<serde_json::Value> = diag
+                        .missing_natives
+                        .into_iter()
+                        .map(|(name, calls)| serde_json::json!({ "name": name, "calls": calls }))
+                        .collect();
+                    AgentReply::ok(serde_json::json!({
+                        "ok": true,
+                        "ui_errors": ui_errors,
+                        "prints": prints,
+                        "logs": logs,
+                        "missing_natives": missing_natives,
+                    }))
+                }
+                None => AgentReply::err("session diagnostics unavailable"),
+            },
+            WaitKind::Reload => {
+                let startup_errors = diagnostics
+                    .as_ref()
+                    .map(|d| d.startup_errors.clone())
+                    .unwrap_or_default();
+                let ok = errors.is_empty();
+                let payload = serde_json::json!({
+                    "ok": ok,
+                    "generation": self.generation,
+                    "startup_errors": startup_errors,
+                    "errors": errors,
+                    "regions_count": regions_count,
+                });
+                if ok {
+                    AgentReply::ok(payload)
+                } else {
+                    AgentReply::err_with_payload("reload failed", payload)
+                }
+            }
+        };
+        let _ = reply.send(response);
     }
 }
 
