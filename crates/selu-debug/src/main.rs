@@ -116,8 +116,9 @@ fn main() -> ExitCode {
             dir => addons.push(PathBuf::from(dir)),
         }
     }
-    // A project that has not built yet opens without an addon folder.
-    if addons.is_empty() && (headless || project.is_none()) {
+    // Headless mode needs an addon folder; GUI mode can open empty and let
+    // the user pick a project via File > Open Project (or Open Recent).
+    if headless && addons.is_empty() {
         eprintln!("selu-studio: no addon folder given\n{USAGE}");
         return ExitCode::from(2);
     }
@@ -197,6 +198,7 @@ fn main() -> ExitCode {
         let options = app::Options {
             addons,
             client_install,
+            no_client_assets,
             manifest,
             manifest_dir,
             target,

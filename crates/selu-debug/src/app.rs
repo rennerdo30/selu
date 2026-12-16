@@ -22,6 +22,7 @@ use eframe::egui::{
 /// What `selu-studio` was started with.
 pub struct Options {
     pub client_install: Option<PathBuf>,
+    pub no_client_assets: bool,
     pub manifest: Option<selu_manifest::Manifest>,
     pub manifest_dir: Option<PathBuf>,
     pub addons: Vec<PathBuf>,
@@ -892,26 +893,28 @@ impl Studio {
                 Err(error) => studio.line(LineKind::Error, error),
             }
         }
-        studio.queue_default_ui();
-        for dir in studio.opts.addons.clone() {
-            studio.send(Command::LoadAddon { dir });
-        }
-        studio.send(Command::Login);
-        // `SELU_STUDIO_SLASH="/rk;/rklog"`: slash commands run after login,
-        // in order (for screenshots of an addon's windows without a person).
-        if let Ok(lines) = std::env::var("SELU_STUDIO_SLASH") {
-            // A second of game time first: addons finish their login work
-            // (timers after PLAYER_LOGIN) before a player could type.
-            studio.send(Command::AdvanceTime { seconds: 1.0 });
-            for line in lines.split(';').map(str::trim).filter(|l| !l.is_empty()) {
-                studio.send(Command::Slash { line: line.into() });
+        if studio.sim_ready() {
+            studio.queue_default_ui();
+            for dir in studio.opts.addons.clone() {
+                studio.send(Command::LoadAddon { dir });
             }
-            // Windows that fade in are fully shown in the shot.
-            studio.send(Command::AdvanceTime { seconds: 0.5 });
+            studio.send(Command::Login);
+            // `SELU_STUDIO_SLASH="/rk;/rklog"`: slash commands run after login,
+            // in order (for screenshots of an addon's windows without a person).
+            if let Ok(lines) = std::env::var("SELU_STUDIO_SLASH") {
+                // A second of game time first: addons finish their login work
+                // (timers after PLAYER_LOGIN) before a player could type.
+                studio.send(Command::AdvanceTime { seconds: 1.0 });
+                for line in lines.split(';').map(str::trim).filter(|l| !l.is_empty()) {
+                    studio.send(Command::Slash { line: line.into() });
+                }
+                // Windows that fade in are fully shown in the shot.
+                studio.send(Command::AdvanceTime { seconds: 0.5 });
+            }
+            studio.send(Command::PreviewSnapshot {
+                include_hidden: studio.show_hidden,
+            });
         }
-        studio.send(Command::PreviewSnapshot {
-            include_hidden: studio.show_hidden,
-        });
         if let Some(t_new) = t_new {
             let total = t_new.elapsed();
             let assets_d = d_assets.unwrap_or_default();
@@ -1189,7 +1192,7 @@ impl Studio {
             }
         }
         if let Some((path, frames)) = &mut self.auto_shot
-            && self.snapshot.is_some()
+            && (self.opts.addons.is_empty() || self.snapshot.is_some())
             && self.in_flight == 0
             && self.editor.settled()
         {
@@ -2205,32 +2208,66 @@ impl Studio {
                 "Nothing to run yet: no built addon was found.\nBuild the project (Ctrl+B).".into(),
             )
         } else {
-            (false, "No addon loaded.".into())
+            (
+                false,
+                "No project open.\nOpen a Selu project or WoW addon folder to start.".into(),
+            )
         }
+    }
+
+    fn effective_client_install(&self, target: Option<&str>) -> Option<PathBuf> {
+        if self.opts.no_client_assets || self.game_settings.disable_client_assets {
+            return None;
+        }
+        let root = self
+            .opts
+            .client_install
+            .clone()
+            .or_else(|| self.game_settings.client_install.clone())
+            .or_else(|| {
+                let product = target?.split('@').next()?;
+                crate::game::detect(&self.game_settings)
+                    .into_iter()
+                    .find(|c| c.flavour.as_deref() == Some(product))?
+                    .folder
+                    .parent()
+                    .map(PathBuf::from)
+            });
+        root.map(|root| {
+            let text = root.to_string_lossy();
+            if text.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("D:")) {
+                PathBuf::from(format!("E:{}", &text[2..]))
+            } else {
+                root
+            }
+        })
     }
 
     /// A fresh simulator session for the current options: client assets,
     /// the built addon folders (if any), login and a first snapshot.
     fn restart_session(&mut self) {
+        let target = self
+            .opts
+            .manifest
+            .as_ref()
+            .map(selu_manifest::Manifest::target_string)
+            .or_else(|| self.opts.target.clone());
+        let client_install = self.effective_client_install(target.as_deref());
+        if self.opts.client_install.is_none() {
+            self.opts.client_install = client_install.clone();
+        }
         let mut assets = selu_sim::assets::Resolver::default();
-        if let Some(root) = &self.opts.client_install {
-            let target = self
-                .opts
-                .manifest
-                .as_ref()
-                .map(selu_manifest::Manifest::target_string)
-                .or_else(|| self.opts.target.clone());
-            if let Some(target) = target
-                && assets
-                    .open_client_with_keys(
-                        root,
-                        target.split('@').next().unwrap_or_default(),
-                        crate::game::Settings::load().active_key_file().as_deref(),
-                    )
-                    .is_ok()
-            {
-                assets.prefetch_client();
-            }
+        if let Some(root) = &client_install
+            && let Some(target) = target.as_deref()
+            && assets
+                .open_client_with_keys(
+                    root,
+                    target.split('@').next().unwrap_or_default(),
+                    self.game_settings.active_key_file().as_deref(),
+                )
+                .is_ok()
+        {
+            assets.prefetch_client();
         }
         for root in &self.opts.addons {
             assets.add_addon(root.clone());
@@ -3515,29 +3552,73 @@ impl Studio {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             self.screen(&mut child);
         } else {
-            ui.painter().rect_filled(rect, 4.0, palette::PANEL);
-            let (busy, text) = self.not_ready_reason();
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect.shrink(24.0))
-                    .layout(egui::Layout::top_down(Align::Center)),
-            );
-            child.add_space((rect.height() / 2.0 - 40.0).max(0.0));
-            if busy {
-                child.add(egui::Spinner::new().size(20.0).color(palette::ACCENT));
-                child.add_space(8.0);
-            }
-            let color = if !busy && self.build_failed {
-                palette::ERROR
-            } else {
-                palette::MUTED
-            };
-            child.label(egui::RichText::new(text).color(color));
+            self.not_ready_view(ui, rect);
         }
         ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.inspector(ui));
+    }
+
+    fn not_ready_view(&mut self, ui: &mut egui::Ui, rect: ERect) {
+        ui.painter().rect_filled(rect, 4.0, palette::PANEL);
+        let (busy, text) = self.not_ready_reason();
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink(24.0))
+                .layout(egui::Layout::top_down(Align::Center)),
+        );
+        child.add_space((rect.height() / 2.0 - 70.0).max(0.0));
+        if busy {
+            child.add(egui::Spinner::new().size(20.0).color(palette::ACCENT));
+            child.add_space(8.0);
+        }
+        let color = if !busy && self.build_failed {
+            palette::ERROR
+        } else {
+            palette::MUTED
+        };
+        child.label(egui::RichText::new(text).color(color));
+        if !busy && self.opts.project.is_none() {
+            let mut picked = None;
+            let mut open_dialog = false;
+            child.add_space(12.0);
+            if child
+                .add(egui::Button::new("Open Project...").min_size(Vec2::new(150.0, 28.0)))
+                .clicked()
+            {
+                open_dialog = true;
+            }
+            let recent: Vec<PathBuf> = self
+                .game_settings
+                .recent_projects
+                .iter()
+                .filter(|p| p.is_dir())
+                .take(5)
+                .cloned()
+                .collect();
+            if !recent.is_empty() {
+                child.add_space(16.0);
+                child.label(
+                    egui::RichText::new("Recent projects")
+                        .small()
+                        .color(palette::MUTED),
+                );
+                child.add_space(4.0);
+                for dir in recent {
+                    let label = dir.display().to_string();
+                    if child.link(&label).clicked() {
+                        picked = Some(dir);
+                    }
+                }
+            }
+            let ctx = child.ctx().clone();
+            if open_dialog {
+                self.open_project_dialog(&ctx);
+            } else if let Some(dir) = picked {
+                self.open_project(dir, &ctx);
+            }
+        }
     }
 
     fn tree(&mut self, ui: &mut egui::Ui) {
@@ -3548,6 +3629,10 @@ impl Studio {
             self.send(Command::PreviewSnapshot {
                 include_hidden: self.show_hidden,
             });
+        }
+        if !self.sim_ready() {
+            ui.label(egui::RichText::new("No addon loaded.").color(palette::MUTED));
+            return;
         }
         if self.snapshot.is_none() {
             ui.label("loading...");
@@ -3657,6 +3742,11 @@ impl Studio {
     }
 
     fn screen(&mut self, ui: &mut egui::Ui) {
+        if !self.sim_ready() {
+            let rect = ui.available_rect_before_wrap();
+            self.not_ready_view(ui, rect);
+            return;
+        }
         let Some(snap) = &self.snapshot else {
             ui.centered_and_justified(|ui| ui.label("starting the session..."));
             return;
