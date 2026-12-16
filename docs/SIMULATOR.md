@@ -34,8 +34,8 @@ So round 8 starts from compiling, tested code, not from prose:
 | `selu-sim/tests/addons/Hello/` | plain Lua test addon with a `.toc` | everyone adds addons here |
 | `crates/selu-sourcemap` | decision 23's format, reader and writer, both lookups, `map_lua_error` | S3 makes the lowering and `selu build` emit it |
 | `crates/selu-test` | discovery, project compilation, test manifest overlay, Rust registrations and hooks, assertions, spies, Session helpers, source-mapped reports and replay; limitations in `docs/lang/testing.md` | S4 |
-| `crates/selu-debug` | binary `selu-studio`; `Worker` owns a `Session` on its own thread; JSON `Command`/`Update` protocol; `--headless` mode; **the Studio window (S5's first version, built by the parent on the owner's request, 2026-11-04)**: eframe/egui on wgpu, toolbar (/reload, rebuild and rebuild on save by polling `src/`, play/pause, time steps, screenshot), frame tree, game screen drawn from snapshots with hit-testing, inspector, console (Lua and slash commands), event trace with "fire event"; `SELU_STUDIO_SCREENSHOT=file.png` saves one screenshot and closes, for checks; **the code editor** (owner, 2026-11-04: Studio is the place to write code): file list, tabs, syntax colours, line numbers, errors while typing from the real compiler (a background `selu build` of a mirror under `dist/.selu/check/` with the unsaved text), Problems list, completion and hover from the target manifest and the project, save with rebuild and reload | S5 polishes (strata/level draw order once S1 lands, real textures and fonts, anchors drawn, timeline scrubbing), S6 the debugger |
-| `selu test`, `selu debug` | `selu test` calls `selu_test::run`, with filtering and JSON reports; `selu debug` builds, finds the built folder, starts `selu-studio` beside `selu` or on the path | S4, S5 |
+| `crates/selu-debug` | binary `selu-studio`; `Worker` owns a `Session` on its own thread; JSON `Command`/`Update` protocol; `--headless`, persistent interactive off-screen `--agent` (JSON-lines), and stdio JSON-RPC 2.0 `--mcp` server modes; **the Studio window (S5's first version, built by the parent on the owner's request, 2026-11-04)**: eframe/egui on wgpu, toolbar (/reload, rebuild and rebuild on save by polling `src/`, play/pause, time steps, screenshot), frame tree, game screen drawn from snapshots with hit-testing, inspector, console (Lua and slash commands), event trace with "fire event"; `SELU_STUDIO_SCREENSHOT=file.png` captures a one-shot screenshot and exits, while `--agent` / `--mcp` keep the off-screen renderer alive for interactive input and repeatable cropped screenshots; **the code editor** (owner, 2026-11-04: Studio is the place to write code): file list, tabs, syntax colours, line numbers, errors while typing from the real compiler (a background `selu build` of a mirror under `dist/.selu/check/` with the unsaved text), Problems list, completion and hover from the target manifest and the project, save with rebuild and reload | S5 polishes (strata/level draw order once S1 lands, real textures and fonts, anchors drawn, timeline scrubbing), S6 the debugger |
+| `selu test`, `selu sim`, `selu debug`, `selu doctor` | `selu test` calls `selu_test::run` with filtering and JSON reports; `selu sim` simulates Selu projects or plain Lua `.toc` addons in-process (or delegates `--screenshot` to `selu-studio`); `selu debug` builds, finds the built folder, and starts `selu-studio` beside `selu` or on the path; `selu doctor` checks manifests, local installs, `SELU_UI_SOURCE`, and `selu-studio` | S4, S5 |
 
 ## Decisions
 
@@ -1100,3 +1100,29 @@ the taint errors addons hit in the game reproduce in tests and in Studio.
 Not modeled yet: per-variable and per-value taint (`issecurevariable` and
 `issecurevalue` report every value secure, with a once-only note), taint carried by values written to tables,
 and protection inherited through anchoring. The console's `eval` runs secure.
+
+## Interactive agent driver (`--agent` / `--mcp`) and `selu sim`
+
+Studio and the CLI expose first-class automation for AI agents and scripts across
+both Selu projects (`selu.toml`) and plain Lua addons (`*.toc`):
+
+- **`selu sim [path]`**: runs an in-process `selu-sim` session with auto-detected
+  project kind and target inference (`--ui core|full|none`, `--build`, `--slash`,
+  `--eval`, `--scenario`, `--advance`, `--post-slash-advance`, `--assert-clean`,
+  `--json`), and can delegate one-shot `--screenshot <png>` captures to the
+  sibling `selu-studio` binary.
+- **`selu-studio --agent`** and **`selu-studio --mcp`**: run Studio's real
+  off-screen GPU renderer (1600×980) in a persistent session over stdin/stdout
+  (newline-delimited JSON for `--agent`, stdio JSON-RPC 2.0 MCP server for
+  `--mcp`; diagnostics on stderr only). Both expose 11 shared tools
+  (`selu_launch`, `selu_slash`, `selu_input`, `selu_fire`, `selu_advance_time`,
+  `selu_eval`, `selu_snapshot`, `selu_screenshot`, `selu_logs`, `selu_reload`,
+  `selu_close`), supporting frame-name center resolution for mouse/drag input and
+  repeatable mid-session PNG screenshots cropped to the game preview rectangle.
+- **`selu doctor [--json]`**: verifies manifest stores, local client installs
+  (`.build.info`), `SELU_UI_SOURCE` / `default_ui_source`, and `selu-studio`.
+
+See [docs/AGENT-WORKFLOW.md](AGENT-WORKFLOW.md) for full command flags, JSON
+schemas, MCP client configs, and tool references, and
+[docs/skills/selu-addon-dev/SKILL.md](skills/selu-addon-dev/SKILL.md) for the
+reusable agent skill.
