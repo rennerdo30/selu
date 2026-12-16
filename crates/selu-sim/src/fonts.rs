@@ -4,14 +4,117 @@ use ab_glyph::FontArc;
 use std::{
     cell::RefCell,
     collections::HashMap,
+    hash::{Hash, Hasher},
     path::{Component, Path, PathBuf},
 };
+
+struct LayoutKey {
+    text: String,
+    width: Option<u64>,
+    height: Option<u64>,
+    font: String,
+    size: u64,
+    color: [u32; 4],
+    justify_h: String,
+    justify_v: String,
+    wrap: bool,
+    max_lines: usize,
+    non_space_wrap: bool,
+    ellipsis: bool,
+    spacing: u64,
+}
+
+impl LayoutKey {
+    fn from_parts(
+        text: &str,
+        style: &crate::core::VisualStyle,
+        width: Option<f64>,
+        height: Option<f64>,
+    ) -> Self {
+        Self {
+            text: text.to_owned(),
+            width: width.map(f64::to_bits),
+            height: height.map(f64::to_bits),
+            font: style.font.clone(),
+            size: style.size.to_bits(),
+            color: style.color.map(f32::to_bits),
+            justify_h: style.justify_h.clone(),
+            justify_v: style.justify_v.clone(),
+            wrap: style.wrap,
+            max_lines: style.max_lines,
+            non_space_wrap: style.non_space_wrap,
+            ellipsis: style.ellipsis,
+            spacing: style.spacing.to_bits(),
+        }
+    }
+
+    fn matches(
+        &self,
+        text: &str,
+        style: &crate::core::VisualStyle,
+        width: Option<f64>,
+        height: Option<f64>,
+    ) -> bool {
+        self.text == text
+            && self.width == width.map(f64::to_bits)
+            && self.height == height.map(f64::to_bits)
+            && self.font == style.font
+            && self.size == style.size.to_bits()
+            && self.color == style.color.map(f32::to_bits)
+            && self.justify_h == style.justify_h
+            && self.justify_v == style.justify_v
+            && self.wrap == style.wrap
+            && self.max_lines == style.max_lines
+            && self.non_space_wrap == style.non_space_wrap
+            && self.ellipsis == style.ellipsis
+            && self.spacing == style.spacing.to_bits()
+    }
+}
+
+fn layout_key_hash(
+    text: &str,
+    style: &crate::core::VisualStyle,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    width.map(f64::to_bits).hash(&mut h);
+    height.map(f64::to_bits).hash(&mut h);
+    style.font.hash(&mut h);
+    style.size.to_bits().hash(&mut h);
+    style.color.map(f32::to_bits).hash(&mut h);
+    style.justify_h.hash(&mut h);
+    style.justify_v.hash(&mut h);
+    style.wrap.hash(&mut h);
+    style.max_lines.hash(&mut h);
+    style.non_space_wrap.hash(&mut h);
+    style.ellipsis.hash(&mut h);
+    style.spacing.to_bits().hash(&mut h);
+    h.finish()
+}
+
+fn glyph_key_hash(font: &str, size_bits: u64, glyph_id: u16) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    font.hash(&mut h);
+    size_bits.hash(&mut h);
+    glyph_id.hash(&mut h);
+    h.finish()
+}
+
+struct GlyphMaskEntry {
+    font: String,
+    size_bits: u64,
+    glyph_id: u16,
+    mask: Option<crate::text::GlyphMask>,
+}
 
 #[derive(Default)]
 pub struct FontBook {
     pub assets: crate::assets::Resolver,
     faces: RefCell<HashMap<String, FontArc>>,
-    layouts: RefCell<HashMap<String, crate::text::TextLayout>>,
+    layouts: RefCell<HashMap<u64, (LayoutKey, crate::text::TextLayout)>>,
+    glyph_masks: RefCell<HashMap<u64, GlyphMaskEntry>>,
     asset_presence: RefCell<HashMap<String, bool>>,
     named_colors: HashMap<String, u32>,
 }
@@ -35,6 +138,7 @@ impl FontBook {
         self.assets.open_client_with_keys(root, product, key_file)?;
         self.faces.get_mut().clear();
         self.layouts.get_mut().clear();
+        self.glyph_masks.get_mut().clear();
         self.asset_presence.get_mut().clear();
         self.named_colors.clear();
         Ok(())
@@ -72,11 +176,10 @@ impl FontBook {
         width: Option<f64>,
         height: Option<f64>,
     ) -> crate::text::TextLayout {
-        let key = format!(
-            "{text}\0{width:?}\0{height:?}\0{}",
-            serde_json::to_string(style).unwrap_or_default()
-        );
-        if let Some(layout) = self.layouts.borrow().get(&key) {
+        let hash = layout_key_hash(text, style, width, height);
+        if let Some((key, layout)) = self.layouts.borrow().get(&hash)
+            && key.matches(text, style, width, height)
+        {
             return layout.clone();
         }
         let layout = crate::text::layout_with_resources(
@@ -88,11 +191,68 @@ impl FontBook {
             Some(self),
         );
         let mut cache = self.layouts.borrow_mut();
-        if cache.len() >= 2048 {
+        if cache.len() >= 4096 {
             cache.clear();
         }
-        cache.insert(key, layout.clone());
+        cache.insert(
+            hash,
+            (
+                LayoutKey::from_parts(text, style, width, height),
+                layout.clone(),
+            ),
+        );
         layout
+    }
+
+    /// Populate `layout.masks` using a per-`(font, size, glyph_id)` cache so
+    /// each glyph is rasterized once per session instead of on every snapshot.
+    pub fn rasterize_cached(&self, font: &str, size: f64, layout: &mut crate::text::TextLayout) {
+        let mut ids: Vec<u16> = layout
+            .placements
+            .iter()
+            .filter_map(|p| match p.content {
+                crate::text::Content::Glyph(id) => Some(id),
+                crate::text::Content::Texture { .. } => None,
+            })
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return;
+        }
+        let size_bits = size.to_bits();
+        let mut face: Option<FontArc> = None;
+        for id in ids {
+            let hash = glyph_key_hash(font, size_bits, id);
+            if let Some(entry) = self.glyph_masks.borrow().get(&hash)
+                && entry.font == font
+                && entry.size_bits == size_bits
+                && entry.glyph_id == id
+            {
+                if let Some(mask) = &entry.mask {
+                    layout.masks.push(mask.clone());
+                }
+                continue;
+            }
+            let face = face.get_or_insert_with(|| self.face(font));
+            let rendered = crate::text::rasterize_glyph(face, size, id);
+            if let Some(mask) = &rendered {
+                layout.masks.push(mask.clone());
+            }
+            let mut cache = self.glyph_masks.borrow_mut();
+            if cache.len() >= 8192 {
+                cache.clear();
+            }
+            cache.insert(
+                hash,
+                GlyphMaskEntry {
+                    font: font.to_owned(),
+                    size_bits,
+                    glyph_id: id,
+                    mask: rendered,
+                },
+            );
+        }
     }
 }
 pub fn fallback() -> FontArc {
@@ -138,6 +298,7 @@ pub fn register_addon_root(lua: &mlua::Lua, dir: &Path) -> mlua::Result<()> {
         .retain(|_, found| *found);
     arena.fonts.faces.borrow_mut().clear();
     arena.fonts.layouts.borrow_mut().clear();
+    arena.fonts.glyph_masks.borrow_mut().clear();
     arena.dirty = true;
     arena.full_layout = true;
     arena.dirty_regions.clear();

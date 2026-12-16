@@ -24,6 +24,7 @@ pub enum Arg {
 }
 
 /// Front end to worker.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -75,6 +76,24 @@ pub enum Command {
         state: selu_sim::world::Scenario,
     },
     Snapshot,
+    /// Snapshot for Studio's live preview: visible regions only unless `include_hidden`.
+    PreviewSnapshot {
+        #[serde(default)]
+        include_hidden: bool,
+    },
+    /// Batched Studio preview input + conditional snapshot in one round-trip.
+    /// No-op hovers that leave hover target, drag, layout, and logs unchanged skip snapshot.
+    PreviewInput {
+        events: Vec<PreviewInput>,
+        #[serde(default)]
+        include_hidden: bool,
+    },
+    /// Studio play-loop tick + preview snapshot in one round-trip.
+    PreviewTick {
+        seconds: f64,
+        #[serde(default)]
+        include_hidden: bool,
+    },
     // Round 10 (S6) adds: SetBreakpoints, Pause, Resume, StepIn/Over/Out,
     // Stack, Locals. While paused the worker serves only those and
     // Snapshot (decision 17).
@@ -112,6 +131,7 @@ pub enum PreviewInput {
 
 /// Worker to front end. After every command the worker sends the new
 /// prints, logs and trace records it produced, then `Done`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "update", rename_all = "snake_case")]
 pub enum Update {
@@ -155,9 +175,19 @@ impl Worker {
     /// Start a session on its own thread. The `Lua` VM is created on that
     /// thread and never leaves it.
     pub fn spawn(config: SessionConfig) -> Worker {
+        Self::spawn_inner(config, None)
+    }
+
+    /// Start a session with a wakeup callback invoked whenever the worker
+    /// publishes updates (used by Studio to repaint immediately without polling).
+    pub fn spawn_with_wakeup(config: SessionConfig, wakeup: impl Fn() + Send + 'static) -> Worker {
+        Self::spawn_inner(config, Some(Box::new(wakeup)))
+    }
+
+    fn spawn_inner(config: SessionConfig, wakeup: Option<Box<dyn Fn() + Send>>) -> Worker {
         let (commands, inbox) = channel::<Command>();
         let (outbox, updates) = channel::<Update>();
-        let thread = std::thread::spawn(move || run(config, inbox, outbox));
+        let thread = std::thread::spawn(move || run(config, inbox, outbox, wakeup));
         Worker {
             commands,
             updates,
@@ -208,7 +238,91 @@ fn to_value(session: &Session, arg: &Arg) -> Result<SimValue, String> {
     })
 }
 
-fn run(config: SessionConfig, inbox: Receiver<Command>, outbox: Sender<Update>) {
+/// Release-safe opt-in profiling gate (`SELU_STUDIO_PROFILE=1`).
+pub fn studio_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let on = std::env::var_os("SELU_STUDIO_PROFILE").is_some();
+        if on {
+            eprintln!("SELU_STUDIO_PROFILE active (selu-debug)");
+        }
+        on
+    })
+}
+
+fn command_tag(command: &Command) -> &'static str {
+    match command {
+        Command::Input { .. } => "input",
+        Command::LoadDefaultUi { .. } => "load_default_ui",
+        Command::LoadCoreUi { .. } => "load_core_ui",
+        Command::SeedSaved { .. } => "seed_saved",
+        Command::LoadAddon { .. } => "load_addon",
+        Command::Login => "login",
+        Command::Reload => "reload",
+        Command::Fire { .. } => "fire",
+        Command::Slash { .. } => "slash",
+        Command::AdvanceTime { .. } => "advance_time",
+        Command::MouseButton { .. } => "mouse_button",
+        Command::Key { .. } => "key",
+        Command::Eval { .. } => "eval",
+        Command::Scenario { .. } => "scenario",
+        Command::Snapshot => "snapshot",
+        Command::PreviewSnapshot { .. } => "preview_snapshot",
+        Command::PreviewInput { .. } => "preview_input",
+        Command::PreviewTick { .. } => "preview_tick",
+        Command::Shutdown => "shutdown",
+    }
+}
+
+fn dispatch_preview_inputs(session: &Session, events: Vec<PreviewInput>) -> Result<(), String> {
+    events.into_iter().try_for_each(|event| {
+        match event {
+            PreviewInput::Hover { x, y } => session.hover(x, y).map(|_| ()),
+            PreviewInput::MouseButton { x, y, button, down } => {
+                if down {
+                    session.mouse_down(x, y, &button).map(|_| ())
+                } else {
+                    session.mouse_up(x, y, &button).map(|_| ())
+                }
+            }
+            PreviewInput::Wheel { x, y, delta } => session.wheel(x, y, delta),
+            PreviewInput::Drag { from, to } => session.drag(from, to),
+            PreviewInput::Key { key, down } => session.key(&key, down),
+            PreviewInput::Text(text) => session.type_text(&text),
+        }
+        .map_err(|error| error.to_string())
+    })
+}
+
+fn take_preview_snapshot(
+    session: &Session,
+    include_hidden: bool,
+) -> Result<Option<Update>, String> {
+    let snap = if include_hidden {
+        session.snapshot()
+    } else {
+        session.snapshot_visible()
+    };
+    snap.map(|s| {
+        Some(Update::Snapshot {
+            snapshot: Box::new(s),
+        })
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn run(
+    config: SessionConfig,
+    inbox: Receiver<Command>,
+    outbox: Sender<Update>,
+    wakeup: Option<Box<dyn Fn() + Send>>,
+) {
+    let wake = || {
+        if let Some(cb) = &wakeup {
+            cb();
+        }
+    };
+    let profile = studio_profile_enabled();
     let session_start = std::time::Instant::now();
     let mut session = match Session::new(config) {
         Ok(s) => s,
@@ -220,6 +334,12 @@ fn run(config: SessionConfig, inbox: Receiver<Command>, outbox: Sender<Update>) 
         }
     };
     let session_creation = session_start.elapsed();
+    if profile {
+        eprintln!(
+            "STUDIO_PROFILE worker.session_new elapsed={:.2}ms",
+            session_creation.as_secs_f64() * 1e3
+        );
+    }
     let (mut prints_seen, mut logs_seen, mut trace_seen) = (0, 0, 0);
     let mut seq = 0;
     let mut manifest_seen = String::new();
@@ -228,6 +348,8 @@ fn run(config: SessionConfig, inbox: Receiver<Command>, outbox: Sender<Update>) 
         if command == Command::Shutdown {
             break;
         }
+        let cmd_tag = command_tag(&command);
+        let t_cmd = profile.then(std::time::Instant::now);
         let before = session.generation();
         let result: Result<Option<Update>, String> = match command {
             command @ (Command::LoadDefaultUi { .. } | Command::LoadCoreUi { .. }) => {
@@ -344,6 +466,52 @@ fn run(config: SessionConfig, inbox: Receiver<Command>, outbox: Sender<Update>) 
                     })
                 })
                 .map_err(|e| e.to_string()),
+            Command::PreviewSnapshot { include_hidden } => {
+                take_preview_snapshot(&session, include_hidden)
+            }
+            Command::PreviewInput {
+                events,
+                include_hidden,
+            } => {
+                let hover_only = events
+                    .iter()
+                    .all(|e| matches!(e, PreviewInput::Hover { .. }));
+                let state_before = hover_only.then(|| {
+                    (
+                        session.preview_input_state(),
+                        session.prints().len(),
+                        session.logs().len(),
+                    )
+                });
+                match dispatch_preview_inputs(&session, events) {
+                    Ok(()) => {
+                        let unchanged = state_before.is_some_and(|(s0, p0, l0)| {
+                            let s1 = session.preview_input_state();
+                            // Hover target, drag, moving, capture, layout dirty, and output all unchanged.
+                            s0 == s1
+                                && !s1.1
+                                && s1.2.is_none()
+                                && s1.3.is_none()
+                                && !s1.4
+                                && session.prints().len() == p0
+                                && session.logs().len() == l0
+                        });
+                        if unchanged {
+                            Ok(None)
+                        } else {
+                            take_preview_snapshot(&session, include_hidden)
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            Command::PreviewTick {
+                seconds,
+                include_hidden,
+            } => {
+                session.advance_time(seconds);
+                take_preview_snapshot(&session, include_hidden)
+            }
             Command::MouseButton { x, y, button, down } => {
                 let result = if down {
                     session.mouse_down(x, y, &button)
@@ -352,32 +520,15 @@ fn run(config: SessionConfig, inbox: Receiver<Command>, outbox: Sender<Update>) 
                 };
                 result.map(|_| None).map_err(|e| e.to_string())
             }
-            Command::Input { events } => events
-                .into_iter()
-                .try_for_each(|event| {
-                    match event {
-                        PreviewInput::Hover { x, y } => session.hover(x, y).map(|_| ()),
-                        PreviewInput::MouseButton { x, y, button, down } => {
-                            if down {
-                                session.mouse_down(x, y, &button).map(|_| ())
-                            } else {
-                                session.mouse_up(x, y, &button).map(|_| ())
-                            }
-                        }
-                        PreviewInput::Wheel { x, y, delta } => session.wheel(x, y, delta),
-                        PreviewInput::Drag { from, to } => session.drag(from, to),
-                        PreviewInput::Key { key, down } => session.key(&key, down),
-                        PreviewInput::Text(text) => session.type_text(&text),
-                    }
-                    .map_err(|error| error.to_string())
-                })
-                .map(|_| None),
+            Command::Input { events } => dispatch_preview_inputs(&session, events).map(|_| None),
             Command::Key { key, down } => session
                 .key(&key, down)
                 .map(|_| None)
                 .map_err(|e| e.to_string()),
             Command::Shutdown => unreachable!(),
         };
+        let d_exec = t_cmd.map(|t| t.elapsed());
+        let t_obs = profile.then(std::time::Instant::now);
         let _observation = selu_sim::profile::Span::new("studio.command_observation");
         if session.generation() != before {
             // A new VM starts its buffers from zero.
@@ -426,13 +577,32 @@ fn run(config: SessionConfig, inbox: Receiver<Command>, outbox: Sender<Update>) 
                 let _ = outbox.send(Update::Error { message });
             }
         }
+        let d_obs = t_obs.map(|t| t.elapsed());
+        let t_scen = profile.then(std::time::Instant::now);
         if let Ok(state) = selu_sim::world::Scenario::capture(session.sim()) {
             let _ = outbox.send(Update::Scenario {
                 state,
                 edit_mode_available: session.sim().edit_mode_available(),
             });
         }
+        let d_scen = t_scen.map(|t| t.elapsed());
         let _ = outbox.send(Update::Done { seq });
+        wake();
+        if let Some(t_cmd) = t_cmd {
+            let total = t_cmd.elapsed();
+            let exec = d_exec.unwrap_or_default();
+            let obs = d_obs.unwrap_or_default();
+            let scen = d_scen.unwrap_or_default();
+            let unattr = total.saturating_sub(exec + obs + scen);
+            eprintln!(
+                "STUDIO_PROFILE worker cmd={cmd_tag} total={:.2}ms exec={:.2}ms observe={:.2}ms scenario={:.2}ms unattr={:.2}ms",
+                total.as_secs_f64() * 1e3,
+                exec.as_secs_f64() * 1e3,
+                obs.as_secs_f64() * 1e3,
+                scen.as_secs_f64() * 1e3,
+                unattr.as_secs_f64() * 1e3,
+            );
+        }
         seq += 1;
     }
 }
@@ -539,6 +709,97 @@ mod tests {
                 .any(|u| matches!(u, Update::Error { message } if message.contains("boom"))),
             "{updates:?}"
         );
+    }
+
+    #[test]
+    fn preview_snapshot_filters_hidden_and_skips_noop_hover() {
+        let worker = Worker::spawn(SessionConfig::default());
+        worker.call(Command::Eval {
+            code: r#"
+                local vis = CreateFrame("Button", "VisBtn", UIParent)
+                vis:SetSize(100, 50)
+                vis:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 10, 10)
+                vis:EnableMouse(true)
+                local hid = CreateFrame("Frame", "HidFrame", UIParent)
+                hid:SetSize(100, 50)
+                hid:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 200, 10)
+                hid:Hide()
+            "#
+            .into(),
+        });
+        let vis_updates = worker.call(Command::PreviewSnapshot {
+            include_hidden: false,
+        });
+        let Some(Update::Snapshot { snapshot }) = vis_updates
+            .iter()
+            .find(|u| matches!(u, Update::Snapshot { .. }))
+        else {
+            panic!("expected visible snapshot: {vis_updates:?}");
+        };
+        assert!(
+            snapshot
+                .regions
+                .iter()
+                .any(|r| r.name.as_deref() == Some("VisBtn"))
+        );
+        assert!(
+            !snapshot
+                .regions
+                .iter()
+                .any(|r| r.name.as_deref() == Some("HidFrame"))
+        );
+
+        // Full snapshot still includes hidden regions.
+        let full_updates = worker.call(Command::PreviewSnapshot {
+            include_hidden: true,
+        });
+        let Some(Update::Snapshot { snapshot: full }) = full_updates
+            .iter()
+            .find(|u| matches!(u, Update::Snapshot { .. }))
+        else {
+            panic!("expected full snapshot");
+        };
+        assert!(
+            full.regions
+                .iter()
+                .any(|r| r.name.as_deref() == Some("HidFrame"))
+        );
+
+        // Hover over empty space twice: second with same hover target skips snapshot.
+        let _ = worker.call(Command::PreviewInput {
+            events: vec![PreviewInput::Hover { x: 900.0, y: 900.0 }],
+            include_hidden: false,
+        });
+        let noop = worker.call(Command::PreviewInput {
+            events: vec![PreviewInput::Hover { x: 910.0, y: 910.0 }],
+            include_hidden: false,
+        });
+        assert!(
+            !noop.iter().any(|u| matches!(u, Update::Snapshot { .. })),
+            "no-op hover should skip redundant snapshot: {noop:?}"
+        );
+
+        // Moving onto the button changes hover target -> emits a fresh visible snapshot.
+        let entered = worker.call(Command::PreviewInput {
+            events: vec![PreviewInput::Hover { x: 50.0, y: 30.0 }],
+            include_hidden: false,
+        });
+        assert!(
+            entered.iter().any(|u| matches!(u, Update::Snapshot { .. })),
+            "hover enter must emit snapshot: {entered:?}"
+        );
+
+        // PreviewTick advances time and emits a snapshot in one round-trip.
+        let ticked = worker.call(Command::PreviewTick {
+            seconds: 0.25,
+            include_hidden: false,
+        });
+        let Some(Update::Snapshot { snapshot: after }) =
+            ticked.iter().find(|u| matches!(u, Update::Snapshot { .. }))
+        else {
+            panic!("expected tick snapshot: {ticked:?}");
+        };
+        assert!(after.time >= 0.25);
     }
 
     #[test]

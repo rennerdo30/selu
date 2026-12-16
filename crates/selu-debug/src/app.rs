@@ -404,11 +404,228 @@ fn preview_events(
     events
 }
 
+#[derive(Default)]
+struct FrameProfile {
+    frames: u64,
+    first_snap_logged: bool,
+    total: Duration,
+    drain_tick: Duration,
+    chrome: Duration,
+    preview_sort: Duration,
+    preview_draw: Duration,
+    preview_text_masks: Duration,
+    preview_text_quads: Duration,
+    preview_hit_input: Duration,
+    editor_inspector: Duration,
+    glyph_uploads: usize,
+    glyph_quads: usize,
+    ordered_regions: usize,
+    // Per-frame scratch filled by `screen()`
+    cur_sort: Duration,
+    cur_draw: Duration,
+    cur_text_masks: Duration,
+    cur_text_quads: Duration,
+    cur_hit_input: Duration,
+    cur_glyph_uploads: usize,
+    cur_glyph_quads: usize,
+    cur_ordered: usize,
+}
+
+impl FrameProfile {
+    fn reset_frame(&mut self) {
+        self.cur_sort = Duration::ZERO;
+        self.cur_draw = Duration::ZERO;
+        self.cur_text_masks = Duration::ZERO;
+        self.cur_text_quads = Duration::ZERO;
+        self.cur_hit_input = Duration::ZERO;
+        self.cur_glyph_uploads = 0;
+        self.cur_glyph_quads = 0;
+        self.cur_ordered = 0;
+    }
+
+    fn record_frame(
+        &mut self,
+        has_snapshot: bool,
+        total: Duration,
+        drain_tick: Duration,
+        chrome: Duration,
+        editor_inspector: Duration,
+    ) {
+        if has_snapshot && !self.first_snap_logged {
+            self.first_snap_logged = true;
+            let unattr = total.saturating_sub(
+                drain_tick
+                    + chrome
+                    + self.cur_sort
+                    + self.cur_draw
+                    + self.cur_text_masks
+                    + self.cur_text_quads
+                    + self.cur_hit_input
+                    + editor_inspector,
+            );
+            eprintln!(
+                "STUDIO_PROFILE ui.first_snap total={:.2}ms drain_tick={:.2}ms chrome={:.2}ms sort={:.2}ms draw={:.2}ms text_masks={:.2}ms text_quads={:.2}ms hit_input={:.2}ms editor={:.2}ms unattr={:.2}ms ordered={} glyph_uploads={} glyph_quads={}",
+                total.as_secs_f64() * 1e3,
+                drain_tick.as_secs_f64() * 1e3,
+                chrome.as_secs_f64() * 1e3,
+                self.cur_sort.as_secs_f64() * 1e3,
+                self.cur_draw.as_secs_f64() * 1e3,
+                self.cur_text_masks.as_secs_f64() * 1e3,
+                self.cur_text_quads.as_secs_f64() * 1e3,
+                self.cur_hit_input.as_secs_f64() * 1e3,
+                editor_inspector.as_secs_f64() * 1e3,
+                unattr.as_secs_f64() * 1e3,
+                self.cur_ordered,
+                self.cur_glyph_uploads,
+                self.cur_glyph_quads,
+            );
+            return;
+        }
+        if !has_snapshot {
+            return;
+        }
+        self.frames += 1;
+        self.total += total;
+        self.drain_tick += drain_tick;
+        self.chrome += chrome;
+        self.preview_sort += self.cur_sort;
+        self.preview_draw += self.cur_draw;
+        self.preview_text_masks += self.cur_text_masks;
+        self.preview_text_quads += self.cur_text_quads;
+        self.preview_hit_input += self.cur_hit_input;
+        self.editor_inspector += editor_inspector;
+        self.glyph_uploads += self.cur_glyph_uploads;
+        self.glyph_quads += self.cur_glyph_quads;
+        self.ordered_regions = self.cur_ordered;
+        if self.frames.is_multiple_of(20) {
+            self.flush("window");
+        }
+    }
+
+    fn flush(&mut self, tag: &str) {
+        if self.frames == 0 {
+            return;
+        }
+        let n = self.frames as f64;
+        let unattr = self.total.saturating_sub(
+            self.drain_tick
+                + self.chrome
+                + self.preview_sort
+                + self.preview_draw
+                + self.preview_text_masks
+                + self.preview_text_quads
+                + self.preview_hit_input
+                + self.editor_inspector,
+        );
+        eprintln!(
+            "STUDIO_PROFILE ui.avg({tag}, n={}) total={:.2}ms drain_tick={:.2}ms chrome={:.2}ms sort={:.2}ms draw={:.2}ms text_masks={:.2}ms text_quads={:.2}ms hit_input={:.2}ms editor={:.2}ms unattr={:.2}ms ordered={} glyph_uploads={} glyph_quads_avg={:.0}",
+            self.frames,
+            self.total.as_secs_f64() * 1e3 / n,
+            self.drain_tick.as_secs_f64() * 1e3 / n,
+            self.chrome.as_secs_f64() * 1e3 / n,
+            self.preview_sort.as_secs_f64() * 1e3 / n,
+            self.preview_draw.as_secs_f64() * 1e3 / n,
+            self.preview_text_masks.as_secs_f64() * 1e3 / n,
+            self.preview_text_quads.as_secs_f64() * 1e3 / n,
+            self.preview_hit_input.as_secs_f64() * 1e3 / n,
+            self.editor_inspector.as_secs_f64() * 1e3 / n,
+            unattr.as_secs_f64() * 1e3 / n,
+            self.ordered_regions,
+            self.glyph_uploads,
+            self.glyph_quads as f64 / n,
+        );
+        *self = FrameProfile {
+            first_snap_logged: self.first_snap_logged,
+            ..Default::default()
+        };
+    }
+}
+
+struct TreeRow {
+    id: u32,
+    depth: usize,
+    label: String,
+    visible: bool,
+}
+
+/// Derived per-snapshot indices built once when a snapshot arrives (or `show_hidden`
+/// changes), avoiding O(N) hash-map rebuilds, sorts, and scans on every egui repaint.
+#[derive(Default)]
+struct SnapshotCache {
+    by_id: HashMap<u32, usize>,
+    ordered: Vec<usize>,
+    unplaced: usize,
+    tree_rows: Vec<TreeRow>,
+}
+
+impl SnapshotCache {
+    fn rebuild(&mut self, snap: &Snapshot, show_hidden: bool) {
+        self.by_id.clear();
+        self.by_id.reserve(snap.regions.len());
+        self.ordered.clear();
+        self.unplaced = 0;
+        let mut children: HashMap<Option<u32>, Vec<usize>> = HashMap::new();
+        for (i, r) in snap.regions.iter().enumerate() {
+            self.by_id.insert(r.id.index, i);
+            children
+                .entry(r.parent.map(|p| p.index))
+                .or_default()
+                .push(i);
+            if i > 0 && r.widget != "MaskTexture" && (r.visible || show_hidden) {
+                self.ordered.push(i);
+                if r.rect.is_none() {
+                    self.unplaced += 1;
+                }
+            }
+        }
+        self.ordered.sort_by_key(|&i| {
+            let r = &snap.regions[i];
+            (r.strata, r.level, r.layer, r.id.index)
+        });
+        self.tree_rows.clear();
+        fn push_tree(
+            snap: &Snapshot,
+            children: &HashMap<Option<u32>, Vec<usize>>,
+            i: usize,
+            depth: usize,
+            show_hidden: bool,
+            out: &mut Vec<TreeRow>,
+        ) {
+            let r = &snap.regions[i];
+            if !show_hidden && !r.visible && depth > 0 {
+                return;
+            }
+            out.push(TreeRow {
+                id: r.id.index,
+                depth,
+                label: region_label(r),
+                visible: r.visible,
+            });
+            if let Some(kids) = children.get(&Some(r.id.index)) {
+                for &k in kids {
+                    push_tree(snap, children, k, depth + 1, show_hidden, out);
+                }
+            }
+        }
+        for &root in children.get(&None).map(Vec::as_slice).unwrap_or(&[]) {
+            push_tree(snap, &children, root, 0, show_hidden, &mut self.tree_rows);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_id.clear();
+        self.ordered.clear();
+        self.unplaced = 0;
+        self.tree_rows.clear();
+    }
+}
+
 pub struct Studio {
     opts: Options,
     worker: Worker,
     in_flight: usize,
     snapshot: Option<Snapshot>,
+    snap_cache: SnapshotCache,
     generation: u64,
     console: VecDeque<Line>,
     trace: VecDeque<TraceRecord>,
@@ -486,10 +703,21 @@ pub struct Studio {
     settings: Option<crate::settings::SettingsWindow>,
     /// The window was asked to close with unsaved edits.
     confirm_close: bool,
+    frame_profile: FrameProfile,
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        if selu_debug::studio_profile_enabled() {
+            self.frame_profile.flush("exit");
+        }
+    }
 }
 
 impl Studio {
     pub fn new(mut opts: Options, ctx: &egui::Context) -> Studio {
+        let profile = selu_debug::studio_profile_enabled();
+        let t_new = profile.then(std::time::Instant::now);
         if let Some(dir) = opts.project.clone().filter(|p| plain_addon(p)) {
             let manifests = opts
                 .manifest_dir
@@ -506,6 +734,7 @@ impl Studio {
             opts.addons = vec![dir];
             opts.selu = None;
         }
+        let t_assets = profile.then(std::time::Instant::now);
         let mut assets = selu_sim::assets::Resolver::default();
         if let Some(root) = &opts.client_install {
             let target = opts
@@ -513,35 +742,50 @@ impl Studio {
                 .as_ref()
                 .map(selu_manifest::Manifest::target_string)
                 .or_else(|| opts.target.clone());
-            if let Some(target) = target {
-                let _ = assets.open_client_with_keys(
-                    root,
-                    target.split('@').next().unwrap_or_default(),
-                    crate::game::Settings::load().active_key_file().as_deref(),
-                );
+            if let Some(target) = target
+                && assets
+                    .open_client_with_keys(
+                        root,
+                        target.split('@').next().unwrap_or_default(),
+                        crate::game::Settings::load().active_key_file().as_deref(),
+                    )
+                    .is_ok()
+            {
+                assets.prefetch_client();
             }
         }
         for root in &opts.addons {
             assets.add_addon(root.clone());
         }
-        let worker = Worker::spawn(SessionConfig {
-            client_key_file: crate::game::Settings::load().active_key_file(),
-            client_install: opts.client_install.clone(),
-            manifest: opts.manifest.clone(),
-            target: opts.target.clone(),
-            trace: true,
-            ..SessionConfig::default()
-        });
+        let d_assets = t_assets.map(|t| t.elapsed());
+        let t_worker = profile.then(std::time::Instant::now);
+        let wakeup_ctx = ctx.clone();
+        let worker = Worker::spawn_with_wakeup(
+            SessionConfig {
+                client_key_file: crate::game::Settings::load().active_key_file(),
+                client_install: opts.client_install.clone(),
+                manifest: opts.manifest.clone(),
+                target: opts.target.clone(),
+                trace: true,
+                ..SessionConfig::default()
+            },
+            move || wakeup_ctx.request_repaint(),
+        );
+        let d_worker = t_worker.map(|t| t.elapsed());
         let auto_rebuild = opts.project.is_some()
             && (opts.selu.is_some() || opts.project.as_deref().is_some_and(plain_addon));
         let (opts_project, opts_selu, opts_target) =
             (opts.project.clone(), opts.selu.clone(), opts.target.clone());
+        let t_editor = profile.then(std::time::Instant::now);
+        let editor = crate::editor::Editor::new(opts_project.clone(), opts_selu, opts_target, ctx);
+        let d_editor = t_editor.map(|t| t.elapsed());
         let mut studio = Studio {
             sources_stamp: opts.project.as_deref().and_then(sources_stamp),
             opts,
             worker,
             in_flight: 0,
             snapshot: None,
+            snap_cache: SnapshotCache::default(),
             generation: 0,
             console: VecDeque::new(),
             trace: VecDeque::new(),
@@ -610,8 +854,9 @@ impl Studio {
             preview_open: true,
             shortcuts_open: false,
             settings: None,
-            editor: crate::editor::Editor::new(opts_project, opts_selu, opts_target, ctx),
+            editor,
             confirm_close: false,
+            frame_profile: FrameProfile::default(),
         };
         // Started with a project that has not built yet (`selu debug` after a
         // failed build): open it anyway, build here, load once it builds.
@@ -664,7 +909,24 @@ impl Studio {
             // Windows that fade in are fully shown in the shot.
             studio.send(Command::AdvanceTime { seconds: 0.5 });
         }
-        studio.send(Command::Snapshot);
+        studio.send(Command::PreviewSnapshot {
+            include_hidden: studio.show_hidden,
+        });
+        if let Some(t_new) = t_new {
+            let total = t_new.elapsed();
+            let assets_d = d_assets.unwrap_or_default();
+            let worker_d = d_worker.unwrap_or_default();
+            let editor_d = d_editor.unwrap_or_default();
+            let unattr = total.saturating_sub(assets_d + worker_d + editor_d);
+            eprintln!(
+                "STUDIO_PROFILE studio.new total={:.2}ms assets_open={:.2}ms worker_spawn={:.2}ms editor_new={:.2}ms unattr={:.2}ms",
+                total.as_secs_f64() * 1e3,
+                assets_d.as_secs_f64() * 1e3,
+                worker_d.as_secs_f64() * 1e3,
+                editor_d.as_secs_f64() * 1e3,
+                unattr.as_secs_f64() * 1e3,
+            );
+        }
         studio
     }
 
@@ -673,10 +935,12 @@ impl Studio {
         self.worker.send(command);
     }
 
-    /// A command from the user, followed by a fresh snapshot.
+    /// A command from the user, followed by a fresh preview snapshot.
     fn act(&mut self, command: Command) {
         self.send(command);
-        self.send(Command::Snapshot);
+        self.send(Command::PreviewSnapshot {
+            include_hidden: self.show_hidden,
+        });
     }
 
     fn line(&mut self, kind: LineKind, text: impl Into<String>) {
@@ -727,7 +991,10 @@ impl Studio {
                     self.scenario = state;
                     self.edit_mode_available = edit_mode_available;
                 }
-                Update::Snapshot { snapshot } => self.snapshot = Some(*snapshot),
+                Update::Snapshot { snapshot } => {
+                    self.snap_cache.rebuild(&snapshot, self.show_hidden);
+                    self.snapshot = Some(*snapshot);
+                }
                 Update::Error { message } => {
                     self.editor.runtime_error(&message);
                     self.line(LineKind::Error, message);
@@ -946,7 +1213,10 @@ impl Studio {
             let (last, dt) = clock_step(self.last_tick, now, self.in_flight, self.speed);
             self.last_tick = last;
             if let Some(seconds) = dt {
-                self.act(Command::AdvanceTime { seconds });
+                self.send(Command::PreviewTick {
+                    seconds,
+                    include_hidden: self.show_hidden,
+                });
             }
             ctx.request_repaint_after(Duration::from_millis(16));
         } else {
@@ -962,12 +1232,8 @@ impl Studio {
                 }
             }
         }
-        if self.in_flight > 0 || self.auto_rebuild {
-            ctx.request_repaint_after(Duration::from_millis(if self.in_flight > 0 {
-                16
-            } else {
-                500
-            }));
+        if self.auto_rebuild {
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
     }
 }
@@ -1041,6 +1307,11 @@ fn parse_args(text: &str) -> Vec<Arg> {
 
 impl eframe::App for Studio {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let profile = selu_debug::studio_profile_enabled();
+        let t_frame = profile.then(std::time::Instant::now);
+        if profile {
+            self.frame_profile.reset_frame();
+        }
         let ctx = ui.ctx().clone();
         self.drain();
         self.poll_build();
@@ -1052,6 +1323,8 @@ impl eframe::App for Studio {
         for m in std::mem::take(&mut self.editor.messages) {
             self.line(LineKind::Build, m);
         }
+        let d_drain_tick = t_frame.map(|t| t.elapsed()).unwrap_or_default();
+        let t_chrome = profile.then(std::time::Instant::now);
         self.global_shortcuts(&ctx);
         self.close_guard(&ctx);
         self.edge_resize(&ctx);
@@ -1123,9 +1396,7 @@ impl eframe::App for Studio {
                     Side::Frames => {
                         ui.horizontal(|ui| caption(ui, "Frames"));
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| self.tree(ui));
+                        self.tree(ui);
                     }
                 });
         }
@@ -1141,6 +1412,7 @@ impl eframe::App for Studio {
                 )
                 .show(ui, |ui| self.bottom(ui));
         }
+        let d_chrome = t_chrome.map(|t| t.elapsed()).unwrap_or_default();
         if has_project && self.preview_open {
             egui::Panel::right("preview")
                 .resizable(true)
@@ -1153,11 +1425,14 @@ impl eframe::App for Studio {
                 )
                 .show(ui, |ui| self.preview(ui));
         }
+        let mut d_editor_inspector = Duration::ZERO;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette::BG))
             .show(ui, |ui| {
                 if has_project {
+                    let t_ed = profile.then(std::time::Instant::now);
                     self.editor.ui_editor(ui);
+                    d_editor_inspector += t_ed.map(|t| t.elapsed()).unwrap_or_default();
                 } else {
                     // No project: the game is the main view.
                     egui::Panel::right("inspector")
@@ -1168,12 +1443,25 @@ impl eframe::App for Studio {
                                 .fill(palette::PANEL)
                                 .inner_margin(egui::Margin::symmetric(10, 8)),
                         )
-                        .show(ui, |ui| self.inspector(ui));
+                        .show(ui, |ui| {
+                            let t_ins = profile.then(std::time::Instant::now);
+                            self.inspector(ui);
+                            d_editor_inspector += t_ins.map(|t| t.elapsed()).unwrap_or_default();
+                        });
                     egui::CentralPanel::default()
                         .frame(egui::Frame::new().fill(palette::BG).inner_margin(12))
                         .show(ui, |ui| self.screen(ui));
                 }
             });
+        if let Some(t_frame) = t_frame {
+            self.frame_profile.record_frame(
+                self.snapshot.is_some(),
+                t_frame.elapsed(),
+                d_drain_tick,
+                d_chrome,
+                d_editor_inspector,
+            );
+        }
     }
 }
 
@@ -1932,12 +2220,16 @@ impl Studio {
                 .as_ref()
                 .map(selu_manifest::Manifest::target_string)
                 .or_else(|| self.opts.target.clone());
-            if let Some(target) = target {
-                let _ = assets.open_client_with_keys(
-                    root,
-                    target.split('@').next().unwrap_or_default(),
-                    crate::game::Settings::load().active_key_file().as_deref(),
-                );
+            if let Some(target) = target
+                && assets
+                    .open_client_with_keys(
+                        root,
+                        target.split('@').next().unwrap_or_default(),
+                        crate::game::Settings::load().active_key_file().as_deref(),
+                    )
+                    .is_ok()
+            {
+                assets.prefetch_client();
             }
         }
         for root in &self.opts.addons {
@@ -1945,28 +2237,37 @@ impl Studio {
         }
         self.assets = assets;
         self.textures.clear();
-        self.worker = Worker::spawn(SessionConfig {
-            client_key_file: self.game_settings.active_key_file(),
-            client_install: self.opts.client_install.clone(),
-            manifest: self.opts.manifest.clone(),
-            target: self.opts.target.clone(),
-            character: self
-                .saved_identity
-                .as_ref()
-                .map(|v| v.0.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| SessionConfig::default().character),
-            realm: self
-                .saved_identity
-                .as_ref()
-                .map(|v| v.1.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| SessionConfig::default().realm),
-            trace: true,
-            ..SessionConfig::default()
-        });
+        let wakeup_ctx = self.repaint.clone();
+        self.worker = Worker::spawn_with_wakeup(
+            SessionConfig {
+                client_key_file: self.game_settings.active_key_file(),
+                client_install: self.opts.client_install.clone(),
+                manifest: self.opts.manifest.clone(),
+                target: self.opts.target.clone(),
+                character: self
+                    .saved_identity
+                    .as_ref()
+                    .map(|v| v.0.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| SessionConfig::default().character),
+                realm: self
+                    .saved_identity
+                    .as_ref()
+                    .map(|v| v.1.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| SessionConfig::default().realm),
+                trace: true,
+                ..SessionConfig::default()
+            },
+            move || {
+                if let Some(ctx) = &wakeup_ctx {
+                    ctx.request_repaint();
+                }
+            },
+        );
         self.in_flight = 0;
         self.snapshot = None;
+        self.snap_cache.clear();
         if let Some((dir, values)) = self.saved_seed.clone() {
             self.send(Command::SeedSaved { dir, values });
         }
@@ -1975,7 +2276,9 @@ impl Studio {
             self.send(Command::LoadAddon { dir });
         }
         self.send(Command::Login);
-        self.send(Command::Snapshot);
+        self.send(Command::PreviewSnapshot {
+            include_hidden: self.show_hidden,
+        });
     }
 
     fn queue_default_ui(&mut self) {
@@ -3238,76 +3541,43 @@ impl Studio {
     }
 
     fn tree(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.show_hidden, "show hidden");
-        let Some(snap) = &self.snapshot else {
+        if ui.checkbox(&mut self.show_hidden, "show hidden").changed() {
+            if let Some(snap) = &self.snapshot {
+                self.snap_cache.rebuild(snap, self.show_hidden);
+            }
+            self.send(Command::PreviewSnapshot {
+                include_hidden: self.show_hidden,
+            });
+        }
+        if self.snapshot.is_none() {
             ui.label("loading...");
             return;
-        };
-        let mut children: HashMap<Option<u32>, Vec<usize>> = HashMap::new();
-        for (i, r) in snap.regions.iter().enumerate() {
-            children
-                .entry(r.parent.map(|p| p.index))
-                .or_default()
-                .push(i);
         }
         let mut clicked = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            #[allow(clippy::too_many_arguments)] // recursive tree row; a struct adds nothing
-            fn row(
-                ui: &mut egui::Ui,
-                snap: &Snapshot,
-                children: &HashMap<Option<u32>, Vec<usize>>,
-                i: usize,
-                depth: usize,
-                selected: Option<u32>,
-                show_hidden: bool,
-                clicked: &mut Option<u32>,
-            ) {
-                let r = &snap.regions[i];
-                if !show_hidden && !r.visible && depth > 0 {
-                    return;
+        let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+        let total_rows = self.snap_cache.tree_rows.len();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(ui, row_height, total_rows, |ui, range| {
+                for row in &self.snap_cache.tree_rows[range] {
+                    ui.horizontal(|ui| {
+                        ui.add_space(row.depth as f32 * 12.0);
+                        let mut text = egui::RichText::new(&row.label);
+                        if !row.visible {
+                            text = text.weak();
+                        }
+                        if ui
+                            .add(egui::Button::selectable(
+                                self.selected == Some(row.id),
+                                text,
+                            ))
+                            .clicked()
+                        {
+                            clicked = Some(row.id);
+                        }
+                    });
                 }
-                ui.horizontal(|ui| {
-                    ui.add_space(depth as f32 * 12.0);
-                    let mut text = egui::RichText::new(region_label(r));
-                    if !r.visible {
-                        text = text.weak();
-                    }
-                    if ui
-                        .add(egui::Button::selectable(selected == Some(r.id.index), text))
-                        .clicked()
-                    {
-                        *clicked = Some(r.id.index);
-                    }
-                });
-                if let Some(kids) = children.get(&Some(r.id.index)) {
-                    for &k in kids {
-                        row(
-                            ui,
-                            snap,
-                            children,
-                            k,
-                            depth + 1,
-                            selected,
-                            show_hidden,
-                            clicked,
-                        );
-                    }
-                }
-            }
-            for &root in children.get(&None).map(Vec::as_slice).unwrap_or(&[]) {
-                row(
-                    ui,
-                    snap,
-                    &children,
-                    root,
-                    0,
-                    self.selected,
-                    self.show_hidden,
-                    &mut clicked,
-                );
-            }
-        });
+            });
         if clicked.is_some() {
             self.selected = clicked;
         }
@@ -3320,7 +3590,12 @@ impl Studio {
             .snapshot
             .as_ref()
             .zip(self.selected)
-            .and_then(|(s, i)| s.regions.get(i as usize))
+            .and_then(|(s, id)| {
+                self.snap_cache
+                    .by_id
+                    .get(&id)
+                    .and_then(|&idx| s.regions.get(idx))
+            })
         else {
             ui.label("Select a frame in the tree or on the screen.");
             return;
@@ -3407,8 +3682,6 @@ impl Studio {
             Color32::from_rgb(28, 32, 40),
         );
         // Mask regions are inputs to texture compositing, never artwork.
-        let visible =
-            |r: &RegionSnapshot| r.widget != "MaskTexture" && (r.visible || self.show_hidden);
         let fade = |r: &RegionSnapshot, c: Color32| {
             let a = r.alpha.clamp(0.0, 1.0) as f32 * if r.visible { 1.0 } else { 0.3 };
             blended(&r.visual.blend, c.gamma_multiply(a))
@@ -3416,14 +3689,14 @@ impl Studio {
         if self.glyphs.len() > 8192 {
             self.glyphs.clear();
         }
-        let mut ordered: Vec<_> = snap
-            .regions
-            .iter()
-            .skip(1)
-            .filter(|r| visible(r) && r.widget != "MaskTexture")
-            .collect();
-        ordered.sort_by_key(|r| (r.strata, r.level, r.layer, r.id.index));
-        for r in &ordered {
+        let profile = selu_debug::studio_profile_enabled();
+        let t_sort = profile.then(std::time::Instant::now);
+        let ordered = &self.snap_cache.ordered;
+        let d_sort = t_sort.map(|t| t.elapsed()).unwrap_or_default();
+        let mut text_timing = crate::text_render::TextPaintTiming::default();
+        let t_draw_loop = profile.then(std::time::Instant::now);
+        for &idx in ordered {
+            let r = &snap.regions[idx];
             let painter = painter.with_clip_rect(
                 r.clip
                     .as_ref()
@@ -3691,7 +3964,7 @@ impl Studio {
                         glyphs: &mut self.glyphs,
                         textures: &mut self.textures,
                     }
-                    .paint(
+                    .paint_timed(
                         &text_painter,
                         r,
                         text_rect.translate(
@@ -3701,18 +3974,21 @@ impl Studio {
                             ) * factor,
                         ),
                         scale,
+                        profile.then_some(&mut text_timing),
                     );
                 }
                 (None, "Texture") => {}
                 _ => {}
             }
         }
+        let d_draw_loop = t_draw_loop.map(|t| t.elapsed()).unwrap_or_default();
+        let t_hit = profile.then(std::time::Instant::now);
         // Selection and hover outlines on top.
         let hit = |pos: Pos2| {
             ordered
                 .iter()
                 .rev()
-                .filter(|r| visible(r))
+                .map(|&idx| &snap.regions[idx])
                 .find(|r| {
                     r.rect.as_ref().is_some_and(|x| to_screen(x).contains(pos))
                         && r.clip.as_ref().is_none_or(|x| to_screen(x).contains(pos))
@@ -3725,24 +4001,21 @@ impl Studio {
             (self.selected, Color32::from_rgb(255, 220, 60)),
         ] {
             if let Some(rect) = index
-                .and_then(|i| snap.regions.get(i as usize))
+                .and_then(|id| self.snap_cache.by_id.get(&id))
+                .and_then(|&idx| snap.regions.get(idx))
                 .and_then(|r| r.rect.as_ref())
                 .map(to_screen)
             {
                 painter.rect_stroke(rect, 0.0, Stroke::new(2.0, color), StrokeKind::Outside);
             }
         }
-        if let Some(i) = hovered
-            && let Some(r) = snap.regions.get(i as usize)
+        if let Some(id) = hovered
+            && let Some(&idx) = self.snap_cache.by_id.get(&id)
+            && let Some(r) = snap.regions.get(idx)
         {
             response.clone().on_hover_text(region_label(r));
         }
-        let unplaced = snap
-            .regions
-            .iter()
-            .skip(1)
-            .filter(|r| visible(r) && r.rect.is_none())
-            .count();
+        let unplaced = self.snap_cache.unplaced;
         if unplaced > 0 {
             painter.text(
                 area.left_bottom() + Vec2::new(6.0, -6.0),
@@ -3764,8 +4037,23 @@ impl Studio {
             self.in_flight,
             &mut self.preview_input,
         );
+        let d_hit = t_hit.map(|t| t.elapsed()).unwrap_or_default();
+        if profile {
+            let text_total = text_timing.masks + text_timing.quads;
+            self.frame_profile.cur_sort = d_sort;
+            self.frame_profile.cur_draw = d_draw_loop.saturating_sub(text_total);
+            self.frame_profile.cur_text_masks = text_timing.masks;
+            self.frame_profile.cur_text_quads = text_timing.quads;
+            self.frame_profile.cur_hit_input = d_hit;
+            self.frame_profile.cur_glyph_uploads = text_timing.glyph_uploads;
+            self.frame_profile.cur_glyph_quads = text_timing.glyph_quads;
+            self.frame_profile.cur_ordered = ordered.len();
+        }
         if !events.is_empty() {
-            self.act(Command::Input { events });
+            self.send(Command::PreviewInput {
+                events,
+                include_hidden: self.show_hidden,
+            });
         }
     }
 
@@ -4540,8 +4828,10 @@ mod tests {
                 .contains("Missing")
         );
         std::fs::remove_dir_all(root).unwrap();
-        let mut settings = crate::game::Settings::default();
-        settings.wtf_override = "fixture/WTF".into();
+        let mut settings = crate::game::Settings {
+            wtf_override: "fixture/WTF".into(),
+            ..Default::default()
+        };
         settings.saved_choices.insert(
             "fixture-project".into(),
             vec!["A".into(), "Realm".into(), "Hero".into()],
