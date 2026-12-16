@@ -109,6 +109,92 @@ fn decode_blp1(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     }
 }
 
+fn rgb565(c: u16) -> [u8; 3] {
+    let r = ((c >> 11) & 31) as u8;
+    let g = ((c >> 5) & 63) as u8;
+    let b = (c & 31) as u8;
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
+}
+
+/// Native BC1/DXT1 decoder honouring BLP2's `alpha_depth` (`alpha > 0` enables
+/// 1-bit punch-through transparency when `c0 <= c1` and index == 3).
+fn decode_dxt1(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    has_alpha: bool,
+) -> Result<image::RgbaImage, String> {
+    let bw = w.div_ceil(4);
+    let bh = h.div_ceil(4);
+    let needed = bw
+        .checked_mul(bh)
+        .and_then(|n| n.checked_mul(8))
+        .ok_or("invalid BLP dimensions")?;
+    let blocks = data.get(..needed).ok_or("truncated BLP DXT1 mip")?;
+    let mut rgba = vec![0u8; w * h * 4];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let block = &blocks[(by * bw + bx) * 8..][..8];
+            let c0 = u16::from_le_bytes([block[0], block[1]]);
+            let c1 = u16::from_le_bytes([block[2], block[3]]);
+            let bits = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+            let [r0, g0, b0] = rgb565(c0);
+            let [r1, g1, b1] = rgb565(c1);
+            let palette = if c0 > c1 || !has_alpha {
+                [
+                    [r0, g0, b0, 255],
+                    [r1, g1, b1, 255],
+                    [
+                        ((2 * u16::from(r0) + u16::from(r1) + 1) / 3) as u8,
+                        ((2 * u16::from(g0) + u16::from(g1) + 1) / 3) as u8,
+                        ((2 * u16::from(b0) + u16::from(b1) + 1) / 3) as u8,
+                        255,
+                    ],
+                    [
+                        ((u16::from(r0) + 2 * u16::from(r1) + 1) / 3) as u8,
+                        ((u16::from(g0) + 2 * u16::from(g1) + 1) / 3) as u8,
+                        ((u16::from(b0) + 2 * u16::from(b1) + 1) / 3) as u8,
+                        255,
+                    ],
+                ]
+            } else {
+                [
+                    [r0, g0, b0, 255],
+                    [r1, g1, b1, 255],
+                    [
+                        ((u16::from(r0) + u16::from(r1)) / 2) as u8,
+                        ((u16::from(g0) + u16::from(g1)) / 2) as u8,
+                        ((u16::from(b0) + u16::from(b1)) / 2) as u8,
+                        255,
+                    ],
+                    [0, 0, 0, 0],
+                ]
+            };
+            for py in 0..4 {
+                let y = by * 4 + py;
+                if y >= h {
+                    break;
+                }
+                for px in 0..4 {
+                    let x = bx * 4 + px;
+                    if x >= w {
+                        break;
+                    }
+                    let idx = ((bits >> (2 * (py * 4 + px))) & 3) as usize;
+                    let dst = (y * w + x) * 4;
+                    rgba[dst..dst + 4].copy_from_slice(&palette[idx]);
+                }
+            }
+        }
+    }
+    image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+        .ok_or_else(|| "invalid image length".into())
+}
+
 fn decode_blp2(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     if bytes.len() < 148 {
         return Err("truncated BLP header".into());
@@ -145,9 +231,11 @@ fn decode_blp2(bytes: &[u8]) -> Result<image::RgbaImage, String> {
                 .ok_or_else(|| "invalid image length".into())
         }
         2 => {
-            // BLP2 stores the same DXT blocks as DDS, without the DDS header.
+            if bytes[10] == 0 {
+                return decode_dxt1(data, w, h, alpha > 0);
+            }
+            // BLP2 stores the same DXT3/DXT5 blocks as DDS, without the DDS header.
             let fourcc = match bytes[10] {
-                0 => b"DXT1",
                 1 => b"DXT3",
                 7 => b"DXT5",
                 _ => return Err("unsupported BLP alpha encoding".into()),
@@ -191,6 +279,30 @@ mod tests {
         for n in 0..b.len() {
             assert!(super::decode(&b[..n]).is_err());
         }
+    }
+
+    #[test]
+    fn blp2_dxt1_honours_one_bit_punch_through_alpha() {
+        let mut b = vec![0u8; 148 + 8];
+        b[..4].copy_from_slice(b"BLP2");
+        b[8] = 2; // DXT
+        b[9] = 1; // 1-bit alpha
+        b[10] = 0; // DXT1
+        for (p, v) in [(12, 4u32), (16, 4), (20, 148), (84, 8)] {
+            b[p..p + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        // c0 = 0x0000 <= c1 = 0xffff, pixel 0 uses index 3 (transparent), pixel 1 uses index 1 (white).
+        b[148..150].copy_from_slice(&0x0000u16.to_le_bytes());
+        b[150..152].copy_from_slice(&0xffffu16.to_le_bytes());
+        b[152..156].copy_from_slice(&(0b01_11u32).to_le_bytes());
+        let img = super::decode(&b).unwrap();
+        assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255, 255]);
+
+        // With alpha_depth = 0, index 3 stays opaque instead of punching through.
+        b[9] = 0;
+        let opaque = super::decode(&b).unwrap();
+        assert_eq!(opaque.get_pixel(0, 0).0[3], 255);
     }
 
     #[test]

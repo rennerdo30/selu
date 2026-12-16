@@ -1241,6 +1241,33 @@ impl Studio {
     }
 }
 
+/// True when `dist/` already holds a compiled addon (and its manifest snapshot)
+/// at least as new as the project's sources, so `Open Project` can start the
+/// preview immediately without a redundant rebuild.
+fn built_addon_is_fresh(project: &Path, sources: Option<SystemTime>) -> bool {
+    let Some(addon) = built_addon(project) else {
+        return false;
+    };
+    let snapshot = selu_manifest::resolution::compiled_manifest_path(&addon);
+    if !snapshot.is_file() {
+        return false;
+    }
+    let toc_time = std::fs::read_dir(&addon)
+        .ok()
+        .and_then(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "toc"))
+        })
+        .and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+    match (toc_time, sources) {
+        (Some(built), Some(src)) => built >= src,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 /// The newest modification time under the project's `src/` and `selu.toml`.
 fn sources_stamp(project: &Path) -> Option<SystemTime> {
     fn walk(dir: &Path, best: &mut Option<SystemTime>) {
@@ -2158,7 +2185,7 @@ impl Studio {
         self.pending_deploy = None;
         // A build of the previous project may still run; its result is ignored.
         self.build = None;
-        self.restart_session();
+        self.build_failed = false;
         let recent = &mut self.game_settings.recent_projects;
         recent.retain(|p| p != &dir);
         recent.insert(0, dir.clone());
@@ -2167,9 +2194,20 @@ impl Studio {
             self.line(LineKind::Error, format!("cannot save recent projects: {e}"));
         }
         self.line(LineKind::Build, format!("opened {}", dir.display()));
-        self.load_after_build = true;
         self.playing = false;
-        if !plain {
+        if plain {
+            self.load_after_build = false;
+            self.restart_session();
+        } else if built_addon_is_fresh(&dir, self.sources_stamp) {
+            self.load_after_build = false;
+            self.load_built_project();
+        } else {
+            // Avoid loading a full default UI session twice (once empty before
+            // the build and once again after): clear the old preview and load
+            // once the build finishes.
+            self.snapshot = None;
+            self.snap_cache.clear();
+            self.load_after_build = true;
             self.rebuild();
         }
     }
@@ -2369,6 +2407,15 @@ impl Studio {
         };
         let snapshot = selu_manifest::resolution::compiled_manifest_path(&addon);
         self.opts.manifest = selu_manifest::resolution::load_checked_manifest(&snapshot, None).ok();
+        self.opts.target = self
+            .opts
+            .manifest
+            .as_ref()
+            .map(selu_manifest::Manifest::target_string)
+            .or_else(|| self.opts.target.clone());
+        if let Some(m) = &self.opts.manifest {
+            self.editor.set_api(m);
+        }
         self.opts.addons = vec![addon.clone()];
         self.line(LineKind::Build, format!("loading {}", addon.display()));
         self.restart_session();
