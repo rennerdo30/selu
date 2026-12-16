@@ -98,26 +98,33 @@ error[SELU0328]: a condition must be a `boolean` or a value that may be null, no
   error), `??` that keeps `false` and works anywhere, no undeclared reads, no
   accidental globals
 - Checks against a target manifest: unknown functions and events are errors
-- `selu build`: writes the addon folder with the `.toc` (interface number from
-  the target) and a source map
-- A headless Lua 5.1 simulator that loads the addon in `.toc` order and fires
-  events; the test suite runs every language rule through it
+- `selu init`: scaffolds a ready-to-build Selu project (`selu.toml`, `src/main.selu`, `tests/main.test.selu`)
+- `selu check [--json]` and `selu build [--json]`: checks against target manifests and writes the addon folder with the `.toc` (interface number from the target) and source maps, with optional structured JSON diagnostics
+- `selu test [--filter ...] [--ui core|full|none] [--json]`: runs `*.test.selu` suites in the headless Lua 5.1 simulator, optionally loading Blizzard's real UI from a local client install
+- `selu sim <path> [--ui core|full|none] [--slash ...] [--eval ...] [--screenshot out.png] [--assert-clean] [--json]`: validates and runs both Selu projects and plain Lua `.toc` addons headlessly or with a one-shot screenshot
+- `selu doctor [--json]`: checks manifest stores, local client installs (`.build.info`), `SELU_UI_SOURCE`, and sibling `selu-studio` availability
 - `selu fmt [paths] [--check]`: formats `.selu` files (indentation, spacing,
   one statement per line; comments and line breaks kept; `[format] indent`
   in `selu.toml`)
 - Selu Studio (`selu debug`, or `scripts\studio.bat`): a code editor with
   errors while typing, completion and hover from the game API, Format
-  Document, Project Settings for `selu.toml`, and a live game preview
+  Document, Project Settings for `selu.toml`, a live interactive game preview,
+  and persistent off-screen automation via `selu-studio --mcp` (stdio MCP
+  server) and `selu-studio --agent` (JSON-lines) for interactive input, frame
+  tree queries, and repeatable cropped screenshots
+
+For AI-agent workflows, structured JSON schemas, MCP server configuration, and
+a portable agent skill, see [docs/AGENT-WORKFLOW.md](docs/AGENT-WORKFLOW.md)
+and [docs/skills/selu-addon-dev/SKILL.md](docs/skills/selu-addon-dev/SKILL.md).
 
 ## Planned for version 1
 
 Loops, arrays, maps and objects, template strings, arrow functions, classes,
 modules, `try`/`catch`, SavedVariables with checked migrations, slash
 commands, hooks, localisation, a JSX-style UI framework with no runtime
-diffing, `selu test`, the `selu debug` desktop simulator, generated
-manifests for `retail` and `forever`, asset conversion (SVG/PNG to TGA/BLP,
-audio to OGG through ffmpeg), `selu export` (addon folder plus zip), and a
-VS Code extension.
+diffing, generated manifests for all WoW products, asset conversion
+(SVG/PNG to TGA/BLP, audio to OGG through ffmpeg), `selu export` (addon folder
+plus zip), and a VS Code extension.
 
 The full plan is in [SPEC-V1.md](SPEC-V1.md); the reasoning behind it is in
 [DESIGN.md](DESIGN.md); how the compiler is built is in
@@ -148,8 +155,11 @@ repository is a small test fixture until the generated manifests land.
 | `crates/selu-lower` | Lua 5.1 output, source maps, `.toc` |
 | `crates/selu-manifest` | target manifests and `flavour@version` resolution |
 | `crates/selu-sim` | the Lua 5.1 simulator |
+| `crates/selu-test` | `selu test` runner, project build/check, `selu sim` runner |
+| `crates/selu-debug` | Selu Studio (`selu-studio` GUI, `--headless`, `--agent`, `--mcp`) |
 | `crates/selu-diagnostics` | error messages |
 | `crates/selu-cli` | the `selu` command |
+| `docs/` | architecture, language specs, simulator notes, [AI-agent workflow](docs/AGENT-WORKFLOW.md) |
 | `examples/` | example addons |
 | `manifests/` | target manifests (a test fixture for now) |
 

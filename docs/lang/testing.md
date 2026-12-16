@@ -182,3 +182,18 @@ separately, as `UnitName("player")` and `GetRealmName()` answer in game, so a
 realm with spaces (`"Kripz-Camp Realm 5"`) can be tested. Spells and tracking
 not defined by a test keep the simulator's stand-in answers.
 
+## Automation and AI-agent workflows
+
+For structured machine-readable inner loops and interactive visual verification,
+combine `selu test --json` with:
+
+- `selu doctor --json` — check manifests, local client installs, `SELU_UI_SOURCE`, and `selu-studio`
+- `selu init` — scaffold a project with `selu.toml`, `src/main.selu`, and `tests/main.test.selu`
+- `selu check --json` / `selu build --json` — structured compiler diagnostics
+- `selu sim <path> --ui core --assert-clean --json` — fast headless simulation of either a Selu project or a plain Lua `.toc` addon (with optional `--build`, `--slash`, `--eval`, `--scenario`, and one-shot `--screenshot`)
+- `selu-studio --mcp` / `selu-studio --agent` — persistent off-screen visual simulator for interactive hover/click/drag, frame tree snapshots, and repeatable cropped screenshots
+
+See [docs/AGENT-WORKFLOW.md](../AGENT-WORKFLOW.md) for exact flags, JSON schemas,
+and MCP setup, and [docs/skills/selu-addon-dev/SKILL.md](../skills/selu-addon-dev/SKILL.md)
+for the portable agent skill.
+
