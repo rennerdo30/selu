@@ -16,6 +16,9 @@ mod embedded {
 /// The key prefix of every package module.
 pub const PREFIX: &str = "@selu/";
 
+/// The key prefix of test helper modules under `tests/`.
+pub const TEST_PREFIX: &str = "test:";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PackageToml {
@@ -174,10 +177,18 @@ pub fn output_key(key: &str) -> String {
     if let Some(name) = key.strip_prefix(selu_syntax::ADDON_IMPORT_PREFIX) {
         return format!("selu_addons/{name}");
     }
+    if let Some(rest) = key.strip_prefix(TEST_PREFIX) {
+        return format!("selu_tests/{rest}");
+    }
     match key.strip_prefix(PREFIX) {
         Some(rest) => format!("selu_packages/{rest}"),
         None => key.to_string(),
     }
+}
+
+/// Whether a module key belongs to a test helper under `tests/`.
+pub fn is_test_key(key: &str) -> bool {
+    key.starts_with(TEST_PREFIX)
 }
 
 /// A declared other addon's module (`addons/<Name>.selu`).
@@ -189,6 +200,9 @@ pub fn is_addon_key(key: &str) -> bool {
 pub fn source_name(key: &str) -> String {
     if let Some(name) = key.strip_prefix(selu_syntax::ADDON_IMPORT_PREFIX) {
         return format!("addons/{name}.selu");
+    }
+    if let Some(rest) = key.strip_prefix(TEST_PREFIX) {
+        return format!("tests/{rest}.selu");
     }
     if is_package_key(key) {
         format!("{key}.selu")

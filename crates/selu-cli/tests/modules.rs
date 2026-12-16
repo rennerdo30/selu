@@ -692,6 +692,121 @@ fn addon_metadata_reaches_the_toc() {
     let output = build(&dir);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("SELU0506"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn custom_x_toc_headers_emit_sorted_and_validate() {
+    let dir = std::env::temp_dir().join(format!("selu-toc-headers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.selu"), "print(1);").unwrap();
+    let build = |dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_selu"))
+            .arg("build")
+            .arg(dir)
+            .arg("--manifest-dir")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests"))
+            .output()
+            .unwrap()
+    };
+
+    // Inline table form on per-target multi-target layout.
+    std::fs::write(
+        dir.join("selu.toml"),
+        concat!(
+            "[addon]\n",
+            "name = \"Meta\"\n",
+            "targets = [\"wow\", \"wowf\"]\n",
+            "headers = { \"X-Zeta\" = \"2\", \"X-Renner-DataSchemas\" = \"questDB=1, trainerDB=1, questObservations=2\", \"X-Alpha-1\" = \"ok\" }\n",
+        ),
+    )
+    .unwrap();
+    let output = build(&dir);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for folder in ["dist/Meta-wow", "dist/Meta-wowf"] {
+        let toc = std::fs::read_to_string(dir.join(folder).join("Meta.toc")).unwrap();
+        let headers: Vec<&str> = toc
+            .lines()
+            .filter(|l| l.starts_with("## X-") && !l.starts_with("## X-Selu-"))
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                "## X-Alpha-1: ok",
+                "## X-Renner-DataSchemas: questDB=1, trainerDB=1, questObservations=2",
+                "## X-Zeta: 2",
+            ],
+            "in {folder}:\n{toc}"
+        );
+    }
+
+    // Sub-table [addon.headers] form on shared layout.
+    std::fs::write(
+        dir.join("selu.toml"),
+        concat!(
+            "[addon]\n",
+            "name = \"Meta\"\n",
+            "targets = [\"wow\", \"wowf\"]\n",
+            "[addon.headers]\n",
+            "X-Website = \"https://example.invalid\"\n",
+            "X-Category = \"Bags\"\n",
+            "[build]\n",
+            "layout = \"shared\"\n",
+        ),
+    )
+    .unwrap();
+    let output = build(&dir);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let shared_toc = std::fs::read_to_string(dir.join("dist/Meta/Meta.toc")).unwrap();
+    let headers: Vec<&str> = shared_toc
+        .lines()
+        .filter(|l| l.starts_with("## X-") && !l.starts_with("## X-Selu-"))
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "## X-Category: Bags",
+            "## X-Website: https://example.invalid",
+        ],
+        "{shared_toc}"
+    );
+
+    // Invalid keys and values must fail with SELU0506.
+    for bad in [
+        "headers = { \"Category\" = \"Bags\" }",
+        "headers = { \"x-lower\" = \"Bags\" }",
+        "headers = { \"X-\" = \"Bags\" }",
+        "headers = { \"X-Bad:Key\" = \"Bags\" }",
+        "headers = { \"X-Bad Key\" = \"Bags\" }",
+        "headers = { \"X-Bad\\nKey\" = \"Bags\" }",
+        "headers = { \"X-Selu-Target\" = \"spoof\" }",
+        "headers = { \"X-selu-Custom\" = \"spoof\" }",
+        "headers = { \"X-SELU-Meta\" = \"spoof\" }",
+        "headers = { \"X-Empty\" = \"\" }",
+        "headers = { \"X-Blank\" = \"   \" }",
+        "headers = { \"X-Line\" = \"one\\ntwo\" }",
+        "headers = { \"X-CR\" = \"one\\rtwo\" }",
+    ] {
+        std::fs::write(
+            dir.join("selu.toml"),
+            format!("[addon]\nname = \"Meta\"\ntargets = [\"wowf@1.0.0.1000\"]\n{bad}\n"),
+        )
+        .unwrap();
+        let output = build(&dir);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{bad} should fail");
+        assert!(stderr.contains("SELU0506"), "{bad}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

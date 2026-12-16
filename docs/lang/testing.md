@@ -2,9 +2,12 @@
 
 Run `selu test [project] [--target flavour@version] [--filter text] [--ui core|full|none] [--jobs n] [--json]`.
 The default target is the first configured target. The runner discovers sorted
-`*.test.selu` files under `src/` and `tests/`. It builds the project with the same
-compiler as `selu build`, including project modules imported by tests, then loads
-the generated addon through its TOC. Test files are not shipped in the addon.
+`*.test.selu` files under `src/` and `tests/`. It builds the project into
+`dist/.selu/test/` with the same compiler as `selu build` (leaving `dist/<Name>/`
+untouched), including modules under `src/` or non-`*.test.selu` helper modules
+under `tests/` imported by tests, then loads the generated addon through its
+TOC. Test files and `tests/` helpers are never shipped in the production addon
+or warned about by `selu build`.
 
 Each test file runs in its own fresh session. `--jobs n` (`-j n`) runs that
 many files at once on worker threads; the default is half the cores, at most

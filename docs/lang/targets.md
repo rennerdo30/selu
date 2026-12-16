@@ -81,10 +81,18 @@ notes = "What it does."     # ## Notes (default: "Built with Selu")
 version = "1.2.0"           # ## Version
 author = "Someone"          # ## Author
 icon = "Interface\\AddOns\\MyAddon\\Media\\Logo"   # ## IconTexture
+headers = { "X-Category" = "Bags" }                # custom ## X-* headers
 ```
 
-A value with a line break is SELU0506: it would end the field and start
-another TOC line.
+Custom TOC headers can also be written as an `[addon.headers]` table. Every
+custom header key must start with `X-` followed by one or more ASCII letters,
+digits, or hyphens, must not start with `X-Selu-` (case-insensitive, reserved
+for compiler metadata), and must have a non-empty single-line value. Custom
+headers are emitted in sorted key order as `## <Key>: <Value>` in both
+per-target and shared `.toc` files.
+
+A value with a line break, or an invalid `[addon.headers]` key or value, is
+SELU0506.
 
 ## Media and other addon files
 
@@ -92,12 +100,12 @@ another TOC line.
 When the code names a path inside the addon, such as
 `"Interface\\AddOns\\MyAddon\\Media\\Logo"`, the build copies the project's
 `Media` folder (matched without case, like the game) into every built addon
-folder. A referenced folder the project lacks is warning SELU0504. Files or
-folders kept elsewhere are listed explicitly; each keeps its own name:
+folder. A referenced folder the project lacks is warning SELU0504. Single files
+or folders kept elsewhere are listed explicitly; each keeps its own name:
 
 ```toml
 [build]
-assets = ["../Media", "Sounds"]
+assets = ["../Media", "../LICENSE", "Sounds"]
 ```
 
 A missing listed asset, or one named like a file the build writes (the TOC,

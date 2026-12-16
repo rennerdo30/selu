@@ -30,23 +30,54 @@ fn invalid_declarations() {
             r#"keybinding("Demo_A", "Label", () => {}, "Demo", 1);"#,
             "SELU0665",
         ),
+        (
+            r#"keybinding("Demo_A", "Label", () => {}, null, false, "");"#,
+            "SELU0669",
+        ),
+        (
+            r#"keybinding("Demo_A", "Label", () => {}, null, false, "   ");"#,
+            "SELU0669",
+        ),
+        (
+            r#"keybinding("Demo_A", "Label", () => {}, null, false, "Line1\nLine2");"#,
+            "SELU0669",
+        ),
+        (
+            r#"const cat = "Demo"; keybinding("Demo_A", "Label", () => {}, null, false, cat);"#,
+            "SELU0669",
+        ),
+        (
+            r#"keybinding("Demo_A", "Label", () => {}, null, false, "Cat", "Extra");"#,
+            "SELU0660",
+        ),
     ] {
         assert!(common::codes(source).iter().any(|c| c == code), "{source}");
     }
 }
 #[test]
 fn xml_calls_global() {
-    let xml = selu_lower::bindings::xml(&[selu_lower::bindings::Binding {
-        span: selu_syntax::parse("t.selu", "1;").unwrap().stmts[0]
-            .span
-            .clone(),
-        name: "Demo_A".into(),
-        header: true,
-        run_on_up: true,
-    }]);
+    let span = selu_syntax::parse("t.selu", "1;").unwrap().stmts[0]
+        .span
+        .clone();
+    let xml = selu_lower::bindings::xml(&[
+        selu_lower::bindings::Binding {
+            span: span.clone(),
+            name: "Demo_A".into(),
+            header: true,
+            run_on_up: true,
+            category: None,
+        },
+        selu_lower::bindings::Binding {
+            span,
+            name: "DEMO_TOGGLEBAGS".into(),
+            header: false,
+            run_on_up: false,
+            category: Some("Renner's <Toolkit> & \"Bags\"".into()),
+        },
+    ]);
     assert_eq!(
         xml,
-        "<Bindings>\n  <Binding name=\"Demo_A\" header=\"Demo_A\" runOnUp=\"true\">\n    Demo_A_Binding()\n  </Binding>\n</Bindings>\n"
+        "<Bindings>\n  <Binding name=\"Demo_A\" header=\"Demo_A\" runOnUp=\"true\">\n    Demo_A_Binding()\n  </Binding>\n  <Binding name=\"DEMO_TOGGLEBAGS\" category=\"Renner's &lt;Toolkit&gt; &amp; &quot;Bags&quot;\" runOnUp=\"false\">\n    DEMO_TOGGLEBAGS_Binding()\n  </Binding>\n</Bindings>\n"
     );
 }
 
@@ -162,4 +193,83 @@ fn named_labels_headers_and_callbacks_work_from_another_chunk() {
     sim.load_files(&[("main.lua".into(), lua), ("input.lua".into(), "assert(BINDING_NAME_Demo_A == \"Action\"); assert(BINDING_HEADER_Demo_A == \"Demo\"); Demo_A_Binding()".into())]).unwrap();
     assert_eq!(sim.prints(), ["pressed"]);
     assert!(common::codes(r#"type Action = (n: number) => void; const action: Action = (n: number) => {}; keybinding("Demo_A", "Action", action);"#).iter().any(|c| c == "SELU0664"));
+}
+
+#[test]
+fn case_insensitive_prefix_null_header_and_category() {
+    use std::{fs, process::Command};
+    let lua = common::compile(
+        r#"
+        const BINDING_HEADER_DEMO_TOGGLEBAGS = "free";
+        print(BINDING_HEADER_DEMO_TOGGLEBAGS);
+        keybinding("DEMO_TOGGLEBAGS", "Toggle Bags", () => { print("bags"); }, null, false, "Renner's Toolkit");
+        "#,
+    );
+    assert!(lua.contains("BINDING_NAME_DEMO_TOGGLEBAGS"), "{lua}");
+    assert!(
+        !lua.lines()
+            .any(|l| l.starts_with("BINDING_HEADER_DEMO_TOGGLEBAGS =")),
+        "{lua}"
+    );
+    let sim = selu_sim::Sim::new().unwrap();
+    sim.load_files(&[
+        ("main.lua".into(), lua),
+        (
+            "press.lua".into(),
+            r#"assert(BINDING_NAME_DEMO_TOGGLEBAGS == "Toggle Bags"); assert(BINDING_HEADER_DEMO_TOGGLEBAGS == nil); DEMO_TOGGLEBAGS_Binding()"#
+                .into(),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(sim.prints(), ["free", "bags"]);
+
+    let root = std::env::temp_dir().join(format!("selu-bindings-cat-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).unwrap();
+    let manifests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests");
+    fs::write(
+        root.join("selu.toml"),
+        "[addon]\nname = \"RennersAddons\"\ntargets = [\"wowf@1.0.0.1000\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.selu"),
+        r#"keybinding("RENNERSADDONS_TOGGLEBAGS", "Toggle Bags", () => { print("bags"); }, null, false, "Renner's Toolkit");"#,
+    )
+    .unwrap();
+    let build = || {
+        Command::new(env!("CARGO_BIN_EXE_selu"))
+            .arg("build")
+            .arg(&root)
+            .arg("--manifest-dir")
+            .arg(&manifests)
+            .output()
+            .unwrap()
+    };
+    let out = build();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let xml = fs::read_to_string(root.join("dist/RennersAddons/Bindings.xml")).unwrap();
+    assert_eq!(
+        xml,
+        "<Bindings>\n  <Binding name=\"RENNERSADDONS_TOGGLEBAGS\" category=\"Renner's Toolkit\" runOnUp=\"false\">\n    RENNERSADDONS_TOGGLEBAGS_Binding()\n  </Binding>\n</Bindings>\n"
+    );
+
+    // Prefix without action name must still fail SELU0662.
+    fs::write(
+        root.join("src/main.selu"),
+        r#"keybinding("RENNERSADDONS_", "Bad", () => {});"#,
+    )
+    .unwrap();
+    let bad = build();
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("SELU0662"),
+        "{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    let _ = fs::remove_dir_all(&root);
 }

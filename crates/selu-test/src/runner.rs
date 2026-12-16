@@ -438,8 +438,9 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
         }
         for stmt in &program.stmts {
             if let selu_syntax::StmtKind::Import { from, .. } = &stmt.kind {
-                let key = test_import_key(file, from)
-                    .ok_or_else(|| build_error("SELU0621: tests must import modules under src/"))?;
+                let key = test_import_key(file, from).ok_or_else(|| {
+                    build_error("SELU0621: tests must import modules under src/ or tests/")
+                })?;
                 roots.push(key);
             }
         }
@@ -463,7 +464,8 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
         .and_then(|a| a.get("name"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| build_error("missing addon name"))?;
-    let addon = options.project_dir.join("dist").join(name);
+    let dist_root = options.project_dir.join("dist/.selu/test");
+    let addon = dist_root.join(name);
     let manifest = selu_manifest::resolution::compiled_manifest(&addon)
         .map_err(|d| build_error(&d.message))?
         .ok_or_else(|| build_error("missing checked manifest"))?;
@@ -495,14 +497,10 @@ pub fn run(options: &RunOptions) -> Result<Report, RunError> {
     // Read once; every file's failures map through the same module maps.
     let mut module_maps = Vec::new();
     for module in &modules {
-        let path = options
-            .project_dir
-            .join("dist/.selu")
-            .join(name)
-            .join(format!(
-                "{}.lua.map",
-                crate::packages::output_key(&module.key)
-            ));
+        let path = dist_root.join(".selu").join(name).join(format!(
+            "{}.lua.map",
+            crate::packages::output_key(&module.key)
+        ));
         if let Ok(text) = std::fs::read_to_string(path) {
             module_maps.push(selu_sourcemap::SourceMap::from_json(&text).map_err(build_error)?);
         }
@@ -620,7 +618,7 @@ fn compile_file(
     for stmt in &program.stmts {
         if let selu_syntax::StmtKind::Import { from, .. } = &stmt.kind {
             let key = test_import_key(file, from).ok_or_else(|| {
-                build_error("SELU0621: tests must import project modules under src/")
+                build_error("SELU0621: tests must import project modules under src/ or tests/")
             })?;
             let signature = exports
                 .get(&key)
@@ -1749,11 +1747,21 @@ mod scenario_tests {
 }
 
 /// The module key a test file's import names: a project module under
-/// `src/`, or a package entry point (`@selu/<name>`).
+/// `src/`, a test helper module under `tests/`, or a package entry point
+/// (`@selu/<name>`).
 fn test_import_key(file: &str, from: &str) -> Option<String> {
     if from.starts_with(crate::packages::PREFIX) {
         return project::resolve_import("main", from).ok();
     }
-    project::import_key(file.trim_end_matches(".selu"), from)
-        .and_then(|s| s.strip_prefix("src/").map(String::from))
+    let resolved = project::import_key(file.trim_end_matches(".selu"), from)?;
+    if let Some(key) = resolved.strip_prefix("src/") {
+        return Some(key.to_string());
+    }
+    if let Some(key) = resolved.strip_prefix("tests/") {
+        if key.ends_with(".test") {
+            return None;
+        }
+        return Some(format!("{}{key}", crate::packages::TEST_PREFIX));
+    }
+    None
 }

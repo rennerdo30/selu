@@ -9,6 +9,20 @@ pub struct Binding {
     pub name: String,
     pub header: bool,
     pub run_on_up: bool,
+    pub category: Option<String>,
+}
+fn escape_xml_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 pub fn xml(bindings: &[Binding]) -> String {
     let mut out = String::from("<Bindings>\n");
@@ -18,10 +32,15 @@ pub fn xml(bindings: &[Binding]) -> String {
         } else {
             String::new()
         };
+        let category = match &b.category {
+            Some(cat) => format!(" category=\"{}\"", escape_xml_attr(cat)),
+            None => String::new(),
+        };
         out.push_str(&format!(
-            "  <Binding name=\"{}\"{} runOnUp=\"{}\">\n    {}_Binding()\n  </Binding>\n",
+            "  <Binding name=\"{}\"{}{} runOnUp=\"{}\">\n    {}_Binding()\n  </Binding>\n",
             b.name,
             header,
+            category,
             if b.run_on_up { "true" } else { "false" },
             b.name
         ));
@@ -44,18 +63,28 @@ impl Lowerer<'_> {
             LStmtKind::Assign(vec![name(&format!("{id}_Binding"))], vec![callback]),
             &args[2].span,
         ));
-        if let Some(header) = args.get(3) {
+        let has_header = args
+            .get(3)
+            .is_some_and(|header| !matches!(header.kind, ExprKind::Null));
+        if let Some(header) = args.get(3)
+            && has_header
+        {
             let label = self.expr(header, pre);
             pre.push(LStmt::new(
                 LStmtKind::Assign(vec![name(&format!("BINDING_HEADER_{id}"))], vec![label]),
                 &header.span,
             ));
         }
+        let category = match args.get(5).map(|x| &x.kind) {
+            Some(ExprKind::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
         self.wow.bindings.push(Binding {
             span: args[0].span.clone(),
             name: id.clone(),
-            header: args.len() >= 4,
+            header: has_header,
             run_on_up: matches!(args.get(4).map(|x| &x.kind), Some(ExprKind::Bool(true))),
+            category,
         });
         LExpr::Nil
     }

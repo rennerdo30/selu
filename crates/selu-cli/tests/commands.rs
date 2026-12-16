@@ -123,11 +123,14 @@ export const missing = "Interface\\AddOns\\Hello\\Sounds\\Ping.ogg";
     let _ = std::fs::remove_dir_all(&shared);
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("Font.ttf"), b"ttf").unwrap();
+    let license = dir.with_extension("license-file");
+    std::fs::write(&license, b"MIT License\n").unwrap();
     let toml = std::fs::read_to_string(dir.join("selu.toml")).unwrap();
     let rel = format!("../{}", shared.file_name().unwrap().to_str().unwrap());
+    let rel_file = format!("../{}", license.file_name().unwrap().to_str().unwrap());
     std::fs::write(
         dir.join("selu.toml"),
-        format!("{toml}\n[build]\nassets = [\"{rel}\"]\n"),
+        format!("{toml}\n[build]\nassets = [\"{rel}\", \"{rel_file}\"]\n"),
     )
     .unwrap();
     let manifests = repo().join("manifests");
@@ -144,13 +147,80 @@ export const missing = "Interface\\AddOns\\Hello\\Sounds\\Ping.ogg";
         out.join(shared.file_name().unwrap())
             .join("Font.ttf")
             .is_file(),
+        std::fs::read(out.join(license.file_name().unwrap())).ok(),
         out.join("Unused").exists(),
     );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&shared);
+    let _ = std::fs::remove_file(&license);
     assert_eq!(code, Some(0), "{err}");
-    assert_eq!(copied, (true, true, true, false), "{err}");
+    assert_eq!(
+        copied,
+        (true, true, true, Some(b"MIT License\n".to_vec()), false),
+        "{err}"
+    );
     assert!(err.contains("SELU0504") && err.contains("Sounds"), "{err}");
+}
+
+#[test]
+fn test_helpers_under_tests_stay_out_of_dist_and_build_prunes_stale_lua() {
+    let dir = hello_project("test-helpers");
+    std::fs::write(
+        dir.join("src/state.selu"),
+        "export let count = 0;\nexport function bump(): void { count += 1; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.selu"),
+        "import { bump } from \"./state\";\nbump();\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("tests/helpers")).unwrap();
+    std::fs::write(
+        dir.join("tests/helpers/observer.selu"),
+        "import { count, bump } from \"../../src/state\";\nconst beforeMain = count;\nbump();\nexport function observedBeforeMain(): number { return beforeMain; }\nexport function observedNow(): number { return count; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tests/state.test.selu"),
+        "import { observedBeforeMain, observedNow } from \"./helpers/observer\";\ntest(\"helper runs before main\", () => {\n  expect(observedBeforeMain()).toBe(0);\n  expect(observedNow()).toBe(2);\n});\n",
+    )
+    .unwrap();
+
+    let manifests = repo().join("manifests");
+    let (test_code, test_err) = selu(&[
+        "test",
+        "--ui",
+        "none",
+        dir.to_str().unwrap(),
+        "--manifest-dir",
+        manifests.to_str().unwrap(),
+    ]);
+    assert_eq!(test_code, Some(0), "{test_err}");
+    // Running `selu test` must not populate or pollute `dist/Hello`.
+    assert!(!dir.join("dist/Hello").exists());
+
+    // Plant stale Lua files in `dist/Hello` and verify `selu build` prunes them
+    // and emits zero SELU0404 warnings for helpers in `tests/`.
+    std::fs::create_dir_all(dir.join("dist/Hello/testing")).unwrap();
+    std::fs::write(dir.join("dist/Hello/early-review.lua"), "-- stale\n").unwrap();
+    std::fs::write(dir.join("dist/Hello/testing/observer.lua"), "-- stale\n").unwrap();
+    let (build_code, build_err) = selu(&[
+        "build",
+        dir.to_str().unwrap(),
+        "--manifest-dir",
+        manifests.to_str().unwrap(),
+    ]);
+    let stale_gone = !dir.join("dist/Hello/early-review.lua").exists()
+        && !dir.join("dist/Hello/testing/observer.lua").exists()
+        && !dir.join("dist/Hello/testing").exists();
+    let built_ok =
+        dir.join("dist/Hello/main.lua").is_file() && dir.join("dist/Hello/state.lua").is_file();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(build_code, Some(0), "{build_err}");
+    assert!(!build_err.contains("SELU0404"), "{build_err}");
+    assert!(stale_gone, "stale lua files were not pruned");
+    assert!(built_ok, "expected reachable modules in dist/Hello");
 }
 
 #[test]

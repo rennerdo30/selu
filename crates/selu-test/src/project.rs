@@ -100,12 +100,16 @@ struct AddonSection {
     /// `IconTexture`: a texture path the client resolves.
     #[serde(default)]
     icon: Option<String>,
+    /// Custom `X-*` TOC headers emitted in sorted key order.
+    #[serde(default)]
+    headers: std::collections::BTreeMap<String, String>,
 }
 
 impl AddonSection {
     /// The `[addon]` metadata as TOC lines; an error names a value with a
-    /// line break (it would end the TOC field and start another).
-    fn metadata(&self) -> Result<Vec<(&'static str, String)>, String> {
+    /// line break (it would end the TOC field and start another) or an invalid
+    /// custom `X-*` header.
+    fn metadata(&self) -> Result<Vec<(String, String)>, String> {
         let mut lines = Vec::new();
         for (field, label, value) in [
             ("title", "Title", &self.title),
@@ -118,8 +122,33 @@ impl AddonSection {
                 if value.contains(['\n', '\r']) {
                     return Err(format!("[addon] {field} must be a single line"));
                 }
-                lines.push((label, value.clone()));
+                lines.push((label.to_string(), value.clone()));
             }
+        }
+        for (key, value) in &self.headers {
+            let Some(rest) = key.strip_prefix("X-") else {
+                return Err(format!("[addon.headers] key `{key}` must start with `X-`"));
+            };
+            if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return Err(format!(
+                    "[addon.headers] key `{key}` must use ASCII letters, digits and hyphens after `X-`"
+                ));
+            }
+            if key
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("X-Selu-"))
+            {
+                return Err(format!(
+                    "[addon.headers] key `{key}` is reserved (`X-Selu-*` is owned by the compiler)"
+                ));
+            }
+            if value.contains(['\n', '\r']) {
+                return Err(format!("[addon.headers] `{key}` must be a single line"));
+            }
+            if value.trim().is_empty() {
+                return Err(format!("[addon.headers] `{key}` must not be empty"));
+            }
+            lines.push((key.clone(), value.clone()));
         }
         Ok(lines)
     }
@@ -127,11 +156,11 @@ impl AddonSection {
 
 /// Applies `[addon]` metadata to a generated TOC: Title and Notes replace
 /// the defaults, the other fields follow Notes.
-fn apply_metadata(toc: String, metadata: &[(&'static str, String)]) -> String {
+fn apply_metadata(toc: String, metadata: &[(String, String)]) -> String {
     let mut out = Vec::new();
     for line in toc.lines() {
         let replaced = metadata.iter().find(|(label, _)| {
-            matches!(*label, "Title" | "Notes") && line.starts_with(&format!("## {label}:"))
+            matches!(label.as_str(), "Title" | "Notes") && line.starts_with(&format!("## {label}:"))
         });
         match replaced {
             Some((label, value)) => out.push(format!("## {label}: {value}")),
@@ -139,7 +168,7 @@ fn apply_metadata(toc: String, metadata: &[(&'static str, String)]) -> String {
         }
         if line.starts_with("## Notes:") {
             for (label, value) in metadata {
-                if !matches!(*label, "Title" | "Notes") {
+                if !matches!(label.as_str(), "Title" | "Notes") {
                     out.push(format!("## {label}: {value}"));
                 }
             }
@@ -183,6 +212,7 @@ pub fn build(
         false,
         &[],
         false,
+        false,
     )
 }
 pub fn build_tests(
@@ -198,6 +228,7 @@ pub fn build_tests(
         true,
         roots,
         false,
+        true,
     )
 }
 /// Check source and saved schemas without lowering or writing build artifacts.
@@ -206,7 +237,7 @@ pub fn check_project(
     target: Option<&str>,
     manifests: Option<&Path>,
 ) -> Result<(), ExitCode> {
-    build_impl(project, target, manifests, true, &[], true)
+    build_impl(project, target, manifests, true, &[], true, false)
 }
 fn build_impl(
     project_dir: &Path,
@@ -215,6 +246,7 @@ fn build_impl(
     quiet: bool,
     roots: &[String],
     check_only: bool,
+    test_out: bool,
 ) -> Result<(), ExitCode> {
     let timing = std::env::var_os("SELU_TIMINGS").is_some();
     let started = std::time::Instant::now();
@@ -350,17 +382,21 @@ fn build_impl(
             println!("target {spec} -> {}", manifest.build);
         }
 
+        let dist_root = if test_out {
+            project_dir.join("dist/.selu/test")
+        } else {
+            project_dir.join("dist")
+        };
         let out_dir = if multi && !shared {
-            project_dir.join("dist").join(format!(
+            dist_root.join(format!(
                 "{}-{}",
                 project.name,
                 selu_manifest::product(&manifest.flavour)
             ))
         } else {
-            project_dir.join("dist").join(&project.name)
+            dist_root.join(&project.name)
         };
-        let map_dir = project_dir
-            .join("dist")
+        let map_dir = dist_root
             .join(".selu")
             .join(out_dir.file_name().unwrap_or_default());
         for dir in [&out_dir, &map_dir].into_iter().filter(|_| !check_only) {
@@ -418,9 +454,10 @@ fn build_impl(
                     .span
                     .as_ref()
                     .and_then(|span| {
-                        sources
-                            .iter()
-                            .find(|m| format!("{}.selu", m.key) == span.file)
+                        sources.iter().find(|m| {
+                            format!("{}.selu", m.key) == span.file
+                                || crate::packages::source_name(&m.key) == span.file
+                        })
                     })
                     .unwrap_or(module);
                 eprint!("{}", d.render(&source.source));
@@ -492,9 +529,13 @@ fn build_impl(
             .flat_map(|(_, l)| l.bindings.iter().cloned())
             .collect();
         let mut binding_names = std::collections::HashSet::new();
+        let binding_prefix = format!("{}_", project.name);
         for b in &keybindings {
-            if !b.name.starts_with(&format!("{}_", project.name))
-                || b.name.len() == project.name.len() + 1
+            if !b
+                .name
+                .get(..binding_prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(&binding_prefix))
+                || b.name.len() == binding_prefix.len()
             {
                 let d = Diagnostic::error(
                     "SELU0662",
@@ -573,10 +614,12 @@ fn build_impl(
         for lowered in &lowered_files {
             asset_roots(&lowered.lua, &project.name, &mut referenced);
         }
+        let mut map_files = std::collections::BTreeSet::new();
         for ((module, _), lowered) in compiled.into_iter().zip(lowered_files) {
             let lua_name = format!("{}.lua", crate::packages::output_key(&module.key));
             let output = out_dir.join(&lua_name);
-            let map = map_dir.join(format!("{lua_name}.map"));
+            let map_name = format!("{lua_name}.map");
+            let map = map_dir.join(&map_name);
             for path in [&output, &map] {
                 std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
                     eprintln!("selu: {e}");
@@ -608,8 +651,19 @@ fn build_impl(
                 eprintln!("selu: {e}");
                 ExitCode::FAILURE
             })?;
+            map_files.insert(map_name.to_ascii_lowercase());
             lua_files.push(lua_name);
         }
+        let keep_lua: std::collections::BTreeSet<String> =
+            lua_files.iter().map(|f| f.to_ascii_lowercase()).collect();
+        prune_stale_files(&out_dir, "lua", &keep_lua).map_err(|e| {
+            eprintln!("selu: cannot prune stale build files: {e}");
+            ExitCode::FAILURE
+        })?;
+        prune_stale_files(&map_dir, "map", &map_files).map_err(|e| {
+            eprintln!("selu: cannot prune stale map files: {e}");
+            ExitCode::FAILURE
+        })?;
         let mut toc = apply_metadata(
             if shared {
                 selu_lower::targets::generate_shared_toc(&project.name, &selected, &lua_files)
@@ -896,6 +950,52 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Remove generated files with extension `ext` under `root` whose lowercased
+/// relative forward-slash path is not in `keep_lower`, and remove
+/// subdirectories that become empty after pruning.
+fn prune_stale_files(
+    root: &Path,
+    ext: &str,
+    keep_lower: &std::collections::BTreeSet<String>,
+) -> std::io::Result<()> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        ext: &str,
+        keep_lower: &std::collections::BTreeSet<String>,
+    ) -> std::io::Result<bool> {
+        let mut pruned_any = false;
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Ok(false);
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                if walk(root, &path, ext, keep_lower)? && std::fs::read_dir(&path)?.next().is_none()
+                {
+                    let _ = std::fs::remove_dir(&path);
+                    pruned_any = true;
+                }
+            } else if path.extension().is_some_and(|e| e == ext) {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if !keep_lower.contains(&rel) {
+                    std::fs::remove_file(&path)?;
+                    pruned_any = true;
+                }
+            }
+        }
+        Ok(pruned_any)
+    }
+    walk(root, root, ext, keep_lower)?;
+    Ok(())
+}
+
 pub fn import_key(key: &str, from: &str) -> Option<String> {
     if !from.starts_with("./") && !from.starts_with("../") {
         return None;
@@ -972,6 +1072,12 @@ fn read_module(src: &Path, key: &str) -> Result<String, String> {
             )
         });
     }
+    if let Some(rel) = key.strip_prefix(crate::packages::TEST_PREFIX) {
+        let project = src.parent().unwrap_or(src);
+        let path = project.join("tests").join(format!("{rel}.selu"));
+        return std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()));
+    }
     if crate::packages::is_package_key(key) {
         return crate::packages::source(key)
             .map(str::to_string)
@@ -1035,6 +1141,40 @@ pub fn resolve_import(key: &str, from: &str) -> Result<String, Diagnostic> {
         .with_help(
             "packages are imported as \"@selu/<name>\"; project modules with a relative path such as ./other",
         ));
+    }
+    if let Some(rel) = key.strip_prefix(crate::packages::TEST_PREFIX) {
+        let resolved = import_key(&format!("tests/{rel}"), from).ok_or_else(|| {
+            Diagnostic::error(
+                "SELU0400",
+                "module paths must be relative and omit the extension",
+            )
+            .with_help("use a path such as ../src/other or ./helper")
+        })?;
+        if let Some(src_key) = resolved.strip_prefix("src/") {
+            if src_key.split('/').any(|part| part.starts_with('@')) {
+                return Err(Diagnostic::error(
+                    "SELU0318",
+                    "project module path names starting with @ are reserved for packages",
+                )
+                .with_help("rename the file or directory so no path segment starts with @"));
+            }
+            return Ok(src_key.to_string());
+        }
+        if let Some(test_key) = resolved.strip_prefix("tests/") {
+            if test_key.split('/').any(|part| part.starts_with('@')) {
+                return Err(Diagnostic::error(
+                    "SELU0318",
+                    "project module path names starting with @ are reserved for packages",
+                )
+                .with_help("rename the file or directory so no path segment starts with @"));
+            }
+            return Ok(format!("{}{test_key}", crate::packages::TEST_PREFIX));
+        }
+        return Err(Diagnostic::error(
+            "SELU0400",
+            "test helper imports must target modules under src/ or tests/",
+        )
+        .with_help("use a relative path into src/ or tests/"));
     }
     let dep = import_key(key, from).ok_or_else(|| {
         Diagnostic::error(
@@ -1108,8 +1248,12 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
             eprintln!("SELU0400: {message}");
             ExitCode::FAILURE
         })?;
-        let program =
-            selu_syntax::parse(&format!("{key}.selu"), &source).map_err(|d| fail(&d, &source))?;
+        let file_name = if let Some(rel) = key.strip_prefix(crate::packages::TEST_PREFIX) {
+            format!("tests/{rel}.selu")
+        } else {
+            format!("{key}.selu")
+        };
+        let program = selu_syntax::parse(&file_name, &source).map_err(|d| fail(&d, &source))?;
         if crate::packages::is_package_key(key) {
             package_rules(&program, &source)?;
         }
@@ -1151,6 +1295,34 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                             &source,
                         ));
                     }
+                } else if let Some(rel) = dep.strip_prefix(crate::packages::TEST_PREFIX) {
+                    let tests_dir = src.parent().unwrap_or(src).join("tests");
+                    if let Some(actual) = actual_module_key(&tests_dir, rel)
+                        && actual != rel
+                    {
+                        return Err(fail(
+                            &Diagnostic::error(
+                                "SELU0405",
+                                format!(
+                                    "module path case does not match the real file `tests/{actual}.selu`"
+                                ),
+                            )
+                            .with_span(from_span.clone())
+                            .with_fix(format!("match the path case to `tests/{actual}.selu`")),
+                            &source,
+                        ));
+                    }
+                    if !tests_dir.join(format!("{rel}.selu")).is_file() {
+                        return Err(fail(
+                            &Diagnostic::error(
+                                "SELU0400",
+                                format!("module `{from}` does not exist"),
+                            )
+                            .with_span(from_span.clone())
+                            .with_help("check the relative module path"),
+                            &source,
+                        ));
+                    }
                 } else if let Some(actual) = actual_module_key(src, &dep)
                     && actual != dep
                 {
@@ -1168,6 +1340,7 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                 }
                 if !crate::packages::is_package_key(&dep)
                     && !crate::packages::is_addon_key(&dep)
+                    && !crate::packages::is_test_key(&dep)
                     && !src.join(format!("{dep}.selu")).is_file()
                 {
                     return Err(fail(
@@ -1275,7 +1448,14 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
     while !modules.is_empty() {
         let key = modules
             .iter()
-            .find(|(_, m)| m.dependencies.values().all(|d| done.contains(d)))
+            .find(|(k, m)| {
+                k.as_str() != "main" && m.dependencies.values().all(|d| done.contains(d))
+            })
+            .or_else(|| {
+                modules
+                    .iter()
+                    .find(|(_, m)| m.dependencies.values().all(|d| done.contains(d)))
+            })
             .map(|(k, _)| k.clone())
             .expect("acyclic graph");
         done.insert(key.clone());
