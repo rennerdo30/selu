@@ -710,6 +710,70 @@ impl Type {
                 let rest = Type::union(ts.iter().filter(|t| **t != Type::Null).cloned().collect());
                 Type::join(&rest, y).map(Type::optional)
             }
+            (Type::Widget(w1, b1), Type::Widget(w2, b2))
+                if w1 == w2 || b1.contains(w2) || b2.contains(w1) =>
+            {
+                let (widget, base_list) = if w1 == w2 || b2.contains(w1) {
+                    (w1.clone(), b1)
+                } else {
+                    (w2.clone(), b2)
+                };
+                let mut merged: Vec<String> = base_list
+                    .iter()
+                    .filter(|s| !s.starts_with('@'))
+                    .cloned()
+                    .collect();
+                if b1.iter().any(|s| s == "@selu_plain") && b2.iter().any(|s| s == "@selu_plain") {
+                    merged.push("@selu_plain".into());
+                }
+                for tag in b1.iter().filter(|s| {
+                    s.starts_with("@global:")
+                        || s.starts_with("@element:")
+                        || s.starts_with("@path:")
+                        || s.starts_with("@list:")
+                }) {
+                    if b2.contains(tag) {
+                        merged.push(tag.clone());
+                    }
+                }
+                let has1: std::collections::HashSet<&str> =
+                    b1.iter().filter_map(|s| s.strip_prefix("@has:")).collect();
+                let has2: std::collections::HashSet<&str> =
+                    b2.iter().filter_map(|s| s.strip_prefix("@has:")).collect();
+                let common_has: Vec<&str> = b1
+                    .iter()
+                    .filter_map(|s| s.strip_prefix("@has:"))
+                    .filter(|h| has2.contains(h))
+                    .collect();
+                let mut added_template = false;
+                for t in b1.iter().filter_map(|s| s.strip_prefix("@template:")) {
+                    if has2.contains(t) {
+                        let tag = format!("@template:{t}");
+                        if !merged.contains(&tag) {
+                            merged.push(tag);
+                            added_template = true;
+                        }
+                    }
+                }
+                for t in b2.iter().filter_map(|s| s.strip_prefix("@template:")) {
+                    if has1.contains(t) {
+                        let tag = format!("@template:{t}");
+                        if !merged.contains(&tag) {
+                            merged.push(tag);
+                            added_template = true;
+                        }
+                    }
+                }
+                if !added_template {
+                    for h in common_has.iter().rev() {
+                        merged.push(format!("@template:{h}"));
+                    }
+                }
+                for h in common_has {
+                    merged.push(format!("@has:{h}"));
+                }
+                Some(policy(Type::Widget(widget, merged)))
+            }
             _ => None,
         }
     }

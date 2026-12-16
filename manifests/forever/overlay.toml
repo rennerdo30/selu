@@ -2197,3 +2197,14 @@ entry = { name = "GameDialogMixin.GetButton3", params = [], evidence = "source",
 evidence = "source"
 note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_StaticPopup_Game/GameDialog.lua:595 `GameDialogMixin:GetButton4()` returns the fourth dialog button or nil."
 entry = { name = "GameDialogMixin.GetButton4", params = [], evidence = "source", signature = { name = "GetButton4", type = "Function", arguments = [], returns = [{ name = "button", type = "Button", attributes = { Nilable = true } }], attributes = { file = "Blizzard_StaticPopup_Game/GameDialog.lua" } } }
+
+[[fields]]
+owner = "ActionBarActionButtonMixin"
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_ActionBar/Shared/ActionButton.lua:539,545 `ActionBarActionButtonMixin:UpdateAction` assigns `self.action = action` from `self:CalculateAction()`."
+entry = { name = "action", type = "number", attributes = { Nilable = true } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 9dc84f0d3bbae1768ac3405b3716000bd93eda06 Interface/AddOns/Blizzard_FrameXML/SecureTemplates.lua:667 `SecureActionButtonMixin:CalculateAction(button)` computes the button's effective action slot number."
+entry = { name = "SecureActionButtonMixin.CalculateAction", params = ["button"], evidence = "source", signature = { name = "CalculateAction", type = "Function", arguments = [{ name = "button", type = "string", attributes = { Nilable = true } }], returns = [{ name = "action", type = "number", attributes = { Nilable = false } }], attributes = { file = "Blizzard_FrameXML/SecureTemplates.lua" } } }

@@ -237,6 +237,12 @@ const CONTRACTS: &[(u32, &str)] = &[
         41,
         "e7f33cc0822a9d5ef67574f75f60952ead755f632d15c5ec990a67b863ea9fec",
     ),
+    // ActionBarActionButtonMixin.action field and SecureActionButtonMixin.CalculateAction
+    // across every WoW product, so ActionBarButtonTemplate buttons expose their resolved slot.
+    (
+        42,
+        "b6d37cbf4c4c94f98562c39c18f2856bea9fd525e00af6f444e97e098886e6c8",
+    ),
 ];
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>, accept: fn(&Path) -> bool) {

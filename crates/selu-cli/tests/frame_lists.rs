@@ -157,6 +157,22 @@ function probe() {
   if (hdiv != null) { for (const [d] of hdiv.EnumerateActive()) { print(d); } }
   const sbars = MainStatusTrackingBarContainer.bars;
   if (sbars != null) { for (const b of sbars) { print(b.StatusBar); } }
+  // Extraction 41: ActionBarActionButtonMixin.action & SecureActionButtonMixin.CalculateAction
+  // propagated through frameFamily(...) template closure on ActionBarButtonTemplate.
+  const mainBtn: ActionBarButtonTemplate? = frameFamily("ActionButton", 1);
+  if (mainBtn != null) {
+    const slot: number? = mainBtn.action;
+    const calc: number = mainBtn.CalculateAction();
+    print(slot, calc);
+  }
+  const barBtn: ActionBarButtonTemplate? = frameFamily("MultiBarBottomLeftButton", 1);
+  if (barBtn != null) {
+    const slot: number? = barBtn.action;
+    const calc: number = barBtn.CalculateAction("LeftButton");
+    print(slot, calc);
+  }
+  const bar5Btn: ActionBarButtonTemplate? = frameFamily("MultiBar5Button", 1);
+  if (bar5Btn != null) { print(readable(bar5Btn.action), bar5Btn.CalculateAction()); }
 }
 probe();
 "#,
@@ -188,4 +204,40 @@ probe();
 "#,
     );
     assert!(!out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn action_button_families_keep_template_members_across_products() {
+    let root = std::env::temp_dir().join(format!("selu-action-multi-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("selu.toml"),
+        "[addon]\nname = \"ActionMulti\"\ntargets = [\"wow\", \"wowf\", \"wow_classic_era\"]\n[build]\nstrict_api = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.selu"),
+        r#"
+function slotOf(btn: ActionBarButtonTemplate): number? {
+  const fromField = readable(btn.action);
+  if (fromField != null) { return fromField; }
+  return readable(btn.CalculateAction());
+}
+const b0: ActionBarButtonTemplate? = frameFamily("ActionButton", 1);
+const b1: ActionBarButtonTemplate? = frameFamily("MultiBarBottomLeftButton", 1);
+if (b0 != null) { print(slotOf(b0)); }
+if (b1 != null) { print(slotOf(b1)); }
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_selu"))
+        .arg("check")
+        .arg(&root)
+        .arg("--manifest-dir")
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../manifests"))
+        .bounded_output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(out.status.success(), "{}", text(&out));
 }

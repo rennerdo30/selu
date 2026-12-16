@@ -1435,3 +1435,14 @@ entry = { name = "SeluScrollBoxDataProvider", attributes = { SeluUnion = ["Sourc
 evidence = "source"
 note = "wow-ui-source 7014c309a25338905c41dc3799a93f9719ebb533 Interface/AddOns/Blizzard_SharedXML/Shared/Scroll/ScrollBox.lua:703 `ScrollBoxListMixin:SetDataProvider(dataProvider, retainScrollPosition)` hands the provider to the view and scrolls to the start unless `retainScrollPosition` (ScrollBoxConstants.RetainScrollPosition is true); returns nothing."
 entry = { name = "ScrollBoxListMixin.SetDataProvider", params = ["dataProvider", "retainScrollPosition"], evidence = "source", signature = { name = "SetDataProvider", type = "Function", arguments = [{ name = "dataProvider", type = "SeluScrollBoxDataProvider", attributes = { Nilable = false } }, { name = "retainScrollPosition", type = "bool", attributes = { Nilable = true } }], returns = [], attributes = { file = "Blizzard_SharedXML/Shared/Scroll/ScrollBox.lua" } } }
+
+[[fields]]
+owner = "ActionBarActionButtonMixin"
+evidence = "source"
+note = "wow-ui-source 7014c309a25338905c41dc3799a93f9719ebb533 Interface/AddOns/Blizzard_ActionBar/Shared/ActionButton.lua:529,535 `ActionBarActionButtonMixin:UpdateAction` assigns `self.action = action` from `self:CalculateAction()`."
+entry = { name = "action", type = "number", attributes = { Nilable = true } }
+
+[[functions]]
+evidence = "source"
+note = "wow-ui-source 7014c309a25338905c41dc3799a93f9719ebb533 Interface/AddOns/Blizzard_FrameXML/SecureTemplates.lua:664 `SecureActionButtonMixin:CalculateAction(button)` computes the button's effective action slot number."
+entry = { name = "SecureActionButtonMixin.CalculateAction", params = ["button"], evidence = "source", signature = { name = "CalculateAction", type = "Function", arguments = [{ name = "button", type = "string", attributes = { Nilable = true } }], returns = [{ name = "action", type = "number", attributes = { Nilable = false } }], attributes = { file = "Blizzard_FrameXML/SecureTemplates.lua" } } }
