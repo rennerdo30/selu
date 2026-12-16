@@ -41,9 +41,15 @@ keep Blizzard's `:` convention and receive the object as `self`. Manifest
 namespace functions retain plain calls. No method binding or implicit `this`
 is introduced for Selu object function fields.
 
-The package's diagnostic range currently uses SELU0370-0377 for invalid rest
+The package's diagnostic range currently uses SELU0370-0378 for invalid rest
 parameters, rest position, invalid default values, out-of-range tuple bindings,
-invalid destructuring, missing fields and single-value tuple calls.
+invalid destructuring, missing fields, single-value tuple calls and missing
+returns on non-void functions, methods and block-bodied closures.
+
+Every function, method, or block-bodied closure with a written or contextual
+non-void return type (including optional `T?` returns) must terminate on every
+control-flow path via `return`, `throw`, or a loop without a reachable exit;
+falling off the end is `SELU0378`. Bare `return;` remains accepted for `T?`.
 
 ## Review clarifications
 

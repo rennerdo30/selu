@@ -246,3 +246,32 @@ fn review_default_null_uses_default() {
         ["7"]
     );
 }
+#[test]
+fn missing_return_exhaustiveness_across_forms() {
+    assert_eq!(
+        codes("function f(b: boolean): number { if (b) { return 1; } }"),
+        ["SELU0378"]
+    );
+    assert_eq!(
+        codes(
+            "function apply(f: (n: number) => number): number { return f(1); } apply((n) => { if (n > 0) { return n; } });"
+        ),
+        ["SELU0378"]
+    );
+    assert_eq!(
+        codes("class Box { get(ok: boolean): string { if (ok) { return \"x\"; } } }"),
+        ["SELU0378"]
+    );
+    assert_eq!(
+        codes("function f(): [number, string] { if (true) {} }"),
+        ["SELU0378"]
+    );
+    assert!(
+        codes("function f(b: boolean): number { try { if (b) { return 1; } throw new Error(\"no\"); } catch (e) { return 2; } }")
+            .is_empty()
+    );
+    assert!(
+        codes("function f(b: boolean): number { while (true) { if (b) { return 1; } } }")
+            .is_empty()
+    );
+}

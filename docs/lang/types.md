@@ -38,10 +38,9 @@ literal discriminant, for example `{kind: "a"; value: string} |
 short-circuit and early-return narrowing rules apply. Selu currently has no
 switch or pattern-match statement requiring an exhaustiveness check.
 
-Known limit: declared return types are checked on explicit return statements,
-but the checker does not yet require every control-flow path to return. In
-particular, omitting a literal-union case can fall through without a diagnostic.
-Missing-return exhaustiveness is deferred; write an explicit return on every path.
+Functions, methods and block-bodied closures with a non-void return type must
+return or throw on every control-flow path (`SELU0378`), including when a
+literal-union branch is omitted.
 
 Union member writes must fit every possible receiver arm; narrow an object union
 before writing an arm-specific field. Calls discard refinements of mutable

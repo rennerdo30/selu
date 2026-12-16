@@ -299,7 +299,7 @@ impl Ctx<'_> {
                     params.push(context.as_ref().clone());
                     types.push(ty);
                 }
-                self.function_body(&params, types, None, body);
+                self.function_body(&params, types, None, &s.span, body);
             }
             _ => unreachable!(),
         }

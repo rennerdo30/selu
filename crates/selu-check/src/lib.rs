@@ -636,6 +636,7 @@ impl Ctx<'_> {
         params: &[Param],
         param_types: Vec<Type>,
         written_ret: Option<Type>,
+        ret_span: &Span,
         body: &[Stmt],
     ) -> Type {
         let entry_flow = self.flow_state();
@@ -670,6 +671,21 @@ impl Ctx<'_> {
                         &written,
                     ));
                 }
+            }
+            if shape_of(&written) != Type::Void && !written.is_open() && !always_exits(body) {
+                let help = if written.is_optional() {
+                    "add a `return` statement on every path (for example `return null;`), or change the return type to `void`"
+                } else {
+                    "add a `return` statement on every path, or change the return type to `void`"
+                };
+                self.out.push(
+                    err(
+                        "SELU0378",
+                        format!("not all paths return {}", a(&written)),
+                        ret_span,
+                    )
+                    .with_help(help),
+                );
             }
             return written;
         }
@@ -722,8 +738,8 @@ impl Ctx<'_> {
                 name_span,
                 type_params,
                 params,
+                ret: ret_expr,
                 body,
-                ..
             } => {
                 // Inside a generic function its type parameters are opaque:
                 // values of T can be passed along, never read as something else.
@@ -740,11 +756,13 @@ impl Ctx<'_> {
                 }) = declared
                 {
                     let written = (*ret != Type::Untyped).then_some(*ret);
+                    let ret_span = ret_expr.as_ref().map_or(name_span, |r| &r.span);
                     let saved_this = self.classes.receiver.take();
                     let ret = self.function_body(
                         params,
                         functions::body_param_types(params, &param_types, rest.as_deref()),
                         written,
+                        ret_span,
                         body,
                     );
                     self.classes.receiver = saved_this;
@@ -794,7 +812,7 @@ impl Ctx<'_> {
                         }
                     }
                 }
-                self.function_body(params, param_types, Some(Type::Untyped), body);
+                self.function_body(params, param_types, Some(Type::Untyped), &s.span, body);
             }
             StmtKind::Return(e) => {
                 let t = match e {
@@ -1884,19 +1902,168 @@ fn pattern_names(p: &selu_syntax::Pattern) -> Vec<(&String, &Span)> {
     }
 }
 
-fn always_exits(stmts: &[Stmt]) -> bool {
-    match stmts.last().map(|s| &s.kind) {
-        Some(
-            StmtKind::Return(_) | StmtKind::Throw { .. } | StmtKind::Break | StmtKind::Continue,
-        ) => true,
-        Some(StmtKind::Block(b)) => always_exits(b),
-        Some(StmtKind::If {
-            then_branch,
-            else_branch: Some(e),
-            ..
-        }) => always_exits(then_branch) && always_exits(e),
-        _ => false,
+#[derive(Clone, Copy)]
+struct FlowOutcome {
+    falls_through: bool,
+    can_break: bool,
+    can_continue: bool,
+}
+
+impl FlowOutcome {
+    const FALLS_THROUGH: Self = Self {
+        falls_through: true,
+        can_break: false,
+        can_continue: false,
+    };
+    const TERMINATES: Self = Self {
+        falls_through: false,
+        can_break: false,
+        can_continue: false,
+    };
+}
+
+fn static_bool_cond(e: &Expr) -> Option<bool> {
+    match &e.kind {
+        ExprKind::Bool(b) => Some(*b),
+        ExprKind::Unary { op, expr } if op == "!" => static_bool_cond(expr).map(|b| !b),
+        _ => None,
     }
+}
+
+fn stmt_flow(s: &Stmt) -> FlowOutcome {
+    match &s.kind {
+        StmtKind::Return(_) | StmtKind::Throw { .. } => FlowOutcome::TERMINATES,
+        StmtKind::Break => FlowOutcome {
+            falls_through: false,
+            can_break: true,
+            can_continue: false,
+        },
+        StmtKind::Continue => FlowOutcome {
+            falls_through: false,
+            can_break: false,
+            can_continue: true,
+        },
+        StmtKind::Block(b) => block_flow(b),
+        StmtKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => match static_bool_cond(cond) {
+            Some(true) => block_flow(then_branch),
+            Some(false) => else_branch
+                .as_deref()
+                .map_or(FlowOutcome::FALLS_THROUGH, block_flow),
+            None => {
+                let t = block_flow(then_branch);
+                let e = else_branch
+                    .as_deref()
+                    .map_or(FlowOutcome::FALLS_THROUGH, block_flow);
+                FlowOutcome {
+                    falls_through: t.falls_through || e.falls_through,
+                    can_break: t.can_break || e.can_break,
+                    can_continue: t.can_continue || e.can_continue,
+                }
+            }
+        },
+        StmtKind::While { cond, body } => {
+            if static_bool_cond(cond) == Some(true) {
+                let b = block_flow(body);
+                FlowOutcome {
+                    falls_through: b.can_break,
+                    can_break: false,
+                    can_continue: false,
+                }
+            } else {
+                FlowOutcome::FALLS_THROUGH
+            }
+        }
+        StmtKind::For { cond, body, .. } => {
+            if cond.is_none() || cond.as_deref().and_then(static_bool_cond) == Some(true) {
+                let b = block_flow(body);
+                FlowOutcome {
+                    falls_through: b.can_break,
+                    can_break: false,
+                    can_continue: false,
+                }
+            } else {
+                FlowOutcome::FALLS_THROUGH
+            }
+        }
+        StmtKind::DoWhile { body, cond } => {
+            let b = block_flow(body);
+            let falls_through = if static_bool_cond(cond) == Some(true) {
+                b.can_break
+            } else {
+                b.falls_through || b.can_break || b.can_continue
+            };
+            FlowOutcome {
+                falls_through,
+                can_break: false,
+                can_continue: false,
+            }
+        }
+        StmtKind::Try {
+            body,
+            catch,
+            finally,
+        } => {
+            let b = block_flow(body);
+            let try_catch = match catch {
+                Some((_, handler)) => {
+                    let h = block_flow(handler);
+                    FlowOutcome {
+                        falls_through: b.falls_through || h.falls_through,
+                        can_break: b.can_break || h.can_break,
+                        can_continue: b.can_continue || h.can_continue,
+                    }
+                }
+                None => b,
+            };
+            match finally {
+                Some(fin) => {
+                    let f = block_flow(fin);
+                    if f.falls_through {
+                        FlowOutcome {
+                            falls_through: try_catch.falls_through,
+                            can_break: try_catch.can_break || f.can_break,
+                            can_continue: try_catch.can_continue || f.can_continue,
+                        }
+                    } else {
+                        f
+                    }
+                }
+                None => try_catch,
+            }
+        }
+        _ => FlowOutcome::FALLS_THROUGH,
+    }
+}
+
+fn block_flow(stmts: &[Stmt]) -> FlowOutcome {
+    let mut can_break = false;
+    let mut can_continue = false;
+    for stmt in stmts {
+        let out = stmt_flow(stmt);
+        can_break |= out.can_break;
+        can_continue |= out.can_continue;
+        if !out.falls_through {
+            return FlowOutcome {
+                falls_through: false,
+                can_break,
+                can_continue,
+            };
+        }
+    }
+    FlowOutcome {
+        falls_through: true,
+        can_break,
+        can_continue,
+    }
+}
+
+/// Whether running `stmts` never reaches its end normally.
+fn always_exits(stmts: &[Stmt]) -> bool {
+    !block_flow(stmts).falls_through
 }
 
 /// The return type of a function without a written one: `void` without a
@@ -2246,5 +2413,92 @@ function pick(mode: Mode?): number {
         assert_eq!(diagnostics[0].code, "SELU0400");
         let span = diagnostics[0].span.as_ref().unwrap();
         assert_eq!(&source[span.start..span.end], "\"./other\"");
+    }
+
+    #[test]
+    fn missing_return_exhaustiveness_control_flow() {
+        // Missing return on empty body, partial branch, and non-infinite loops.
+        let rejected = [
+            "function f(): number {}\n",
+            "function f(b: boolean): number { if (b) { return 1; } }\n",
+            "function f(x: \"a\" | \"b\"): number { if (x == \"a\") { return 1; } }\n",
+            "function f(b: boolean): number? { if (b) { return 1; } }\n",
+            "function f(): unknown {}\n",
+            "function f(b: boolean): number { while (b) { return 1; } }\n",
+            "function f(xs: number[]): number { for (const x of xs) { return x; } }\n",
+            "function f(n: number): number { for (let i = 0; i < n; i++) { return i; } }\n",
+            "function f(b: boolean): number { while (true) { if (b) { break; } return 1; } }\n",
+            "function f(b: boolean): number { for (;;) { if (b) { break; } return 1; } }\n",
+            "function f(b: boolean): number { do { if (b) { continue; } return 1; } while (false); }\n",
+            "function f(): number { try { return 1; } catch (e) { print(e.message); } }\n",
+            "function f(): number { try { print(1); } catch (e) { return 2; } }\n",
+            "function f(): number { try { print(1); } finally { print(2); } }\n",
+            "function f(b: boolean): number { while (true) { try { return 1; } finally { if (b) { break; } } } }\n",
+            "function f(): number { if (false) { return 1; } }\n",
+            "function f(): number { function inner(): number { return 1; } }\n",
+            "class C { m(b: boolean): number { if (b) { return 1; } } }\n",
+            "class C { static s(): string {} }\n",
+            "const f = (b: boolean): number => { if (b) { return 1; } };\n",
+            "const f: (b: boolean) => number = (b) => { if (b) { return 1; } };\n",
+            "const f = function(b: boolean): string { if (b) { return \"ok\"; } };\n",
+            "type Count = number; function f(): Count {}\n",
+        ];
+        for src in rejected {
+            assert_eq!(codes(src), ["SELU0378"], "expected SELU0378 for:\n{src}");
+        }
+
+        // Exhaustive control flow, void/unannotated functions, and expression arrows pass.
+        let accepted = [
+            "function f(): void {}\n",
+            "type VoidCb = () => void; const cb: VoidCb = () => {};\n",
+            "function f(b: boolean) { if (b) { return 1; } }\n",
+            "function f(): number { return 1; }\n",
+            "function f(): number { return 1; print(2); }\n",
+            "function f(): number { throw new Error(\"boom\"); }\n",
+            "function f(b: boolean): number { if (b) { return 1; } else { return 2; } }\n",
+            "function f(b: boolean): number { if (b) { return 1; } else { throw new Error(\"no\"); } }\n",
+            "function f(b: boolean): number { if (b) { return 1; } return 2; }\n",
+            "function f(b: boolean): number? { if (b) { return 1; } return null; }\n",
+            "function f(b: boolean): number? { if (b) { return 1; } return; }\n",
+            "function f(): number { if (true) { return 1; } }\n",
+            "function f(): number { if (false) { print(1); } else { return 2; } }\n",
+            "function f(b: boolean): number { while (true) { if (b) { return 1; } } }\n",
+            "function f(b: boolean): number { for (;;) { if (b) { return 1; } } }\n",
+            "function f(): number { while (true) { for (let i = 0; i < 3; i++) { break; } return 1; } }\n",
+            "function f(): number { while (true) { return 1; break; } }\n",
+            "function f(): number { do { return 1; } while (false); }\n",
+            "function f(b: boolean): number { do { if (b) { continue; } return 1; } while (true); }\n",
+            "function f(): number { try { return 1; } catch (e) { return 2; } }\n",
+            "function f(): number { try { return 1; } catch (e) { throw e; } }\n",
+            "function f(): number { try { return 1; } finally { print(\"clean\"); } }\n",
+            "function f(): number { try { print(1); } finally { return 2; } }\n",
+            "function f(): number { try { print(1); } catch (e) { print(e.message); } finally { return 3; } }\n",
+            "function f(): number { while (true) { try { break; } finally { return 1; } } }\n",
+            "function f(): number { { return 1; } }\n",
+            "class C { constructor() {} m(): void {} ok(b: boolean): number { if (b) { return 1; } return 2; } }\n",
+            "const f = (n: number): number => n + 1;\n",
+            "const f: (n: number) => void = (n) => { print(n); };\n",
+            "const f: (n: number) => number = (n) => { return n; };\n",
+            "on PLAYER_LOGIN() { print(1); }\n",
+        ];
+        for src in accepted {
+            assert!(
+                codes(src).is_empty(),
+                "expected no diagnostics for:\n{src}\ngot: {:?}",
+                codes(src)
+            );
+        }
+
+        // Nested function error stays scoped to the inner function; span points at return type.
+        let nested = "function outer(): number { function inner(): string {} return 1; }\n";
+        let program = selu_syntax::parse("test.selu", nested).unwrap();
+        let diagnostics = check(&program, &manifest());
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "SELU0378");
+        let span = diagnostics[0].span.as_ref().unwrap();
+        assert_eq!(&nested[span.start..span.end], "string");
+
+        // Error-typed return annotation does not cascade SELU0378.
+        assert_eq!(codes("function f(): MissingType {}\n"), ["SELU0320"]);
     }
 }

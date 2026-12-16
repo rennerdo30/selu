@@ -244,13 +244,12 @@ fn history_distinguishes_array_of_union_from_union_with_array() {
 }
 
 #[test]
-#[ignore = "known limit: missing-return exhaustiveness is deferred"]
-fn deferred_missing_return_exhaustiveness() {
-    assert!(
-        !codes(include_str!(
+fn missing_return_exhaustiveness() {
+    assert_eq!(
+        codes(include_str!(
             "fixtures/sc-review/sc-probe-exhaustiveness.selu"
-        ))
-        .is_empty()
+        )),
+        vec!["SELU0378"]
     );
 }
 #[test]

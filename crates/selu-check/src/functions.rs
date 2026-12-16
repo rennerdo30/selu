@@ -523,7 +523,8 @@ impl Ctx<'_> {
         } else {
             None
         };
-        let result = self.function_body(&ps, ts.clone(), written, &body);
+        let ret_span = ret.as_ref().map_or(&e.span, |r| &r.span);
+        let result = self.function_body(&ps, ts.clone(), written, ret_span, &body);
         if matches!(
             e.kind,
             ExprKind::Function {

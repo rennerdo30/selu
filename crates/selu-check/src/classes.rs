@@ -512,14 +512,15 @@ impl Ctx<'_> {
                 }
                 M::Method {
                     name,
+                    name_span,
                     params,
                     ret,
                     body,
-                    ..
                 } => {
                     let ts = self.param_types(params);
                     let written = self.annotation(ret);
-                    let result = self.function_body(params, ts, written, body);
+                    let ret_span = ret.as_ref().map_or(name_span, |r| &r.span);
+                    let result = self.function_body(params, ts, written, ret_span, body);
                     let mut sig = if m.is_static {
                         info.statics[name].clone()
                     } else {
@@ -567,7 +568,7 @@ impl Ctx<'_> {
                         self.classes.initialized = true;
                     }
                     let ts = self.param_types(params);
-                    self.function_body(params, ts, Some(Type::Void), body);
+                    self.function_body(params, ts, Some(Type::Void), &m.span, body);
                     let mut sig = self.classes.infos[&key].constructor.clone();
                     if let Type::Function { params: fixed, .. } = &mut sig {
                         *fixed = self.checked_parameter_types(params, fixed.clone());
