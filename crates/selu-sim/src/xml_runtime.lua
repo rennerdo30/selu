@@ -132,7 +132,16 @@ local function script(f,n,intrinsicOwner,plan)
     if a.justifyH then f:SetJustifyH(a.justifyH) end
     if a.justifyV then f:SetJustifyV(a.justifyV) end
     local fn
-    if a.method then fn=function(self,...) return self[a.method](self,...) end
+    if a.method then
+        local methodName, scriptTag = a.method, n.tag
+        fn=function(self,...)
+            local m=self[methodName]
+            if type(m)~='function' then
+                local who=(self.GetName and self:GetName()) or (self.GetObjectType and self:GetObjectType()) or 'region'
+                error('XML '..scriptTag..' method '..tostring(methodName)..' is '..type(m)..' on '..tostring(who),2)
+            end
+            return m(self,...)
+        end
     elseif a['function'] then fn=lookup(a['function'])
     else
         local arguments={OnEvent='event',OnUpdate='elapsed',OnClick='button,down',
@@ -272,7 +281,12 @@ childHandlers['KeyValues']=function(f,c,n,seen)
         local v=kv.a; local value=v.value
         if v.type=='number' then value=tonumber(value)
         elseif v.type=='boolean' then value=value=='true'
-        elseif v.type=='global' then value=lookup(value) end
+        elseif v.type=='global' then
+            if rawget(_G,'__selu_synthetic_strings') and v.key and v.value and (string.match(v.key,'Text$') or string.match(v.key,'Title$') or string.match(v.key,'Label$') or string.match(v.key,'Tooltip$') or string.match(v.key,'Description$')) then
+                local tags=rawget(_G,'__selu_string_tags') or {}; rawset(_G,'__selu_string_tags',tags); tags[v.value]=true
+            end
+            value=lookup(value)
+        end
         local owner=f; local keys={}
         for key in string.gmatch(v.key or '', '[^.]+') do keys[#keys+1]=key end
         for i=1,#keys-1 do owner[keys[i]]=owner[keys[i]] or {}; owner=owner[keys[i]] end
@@ -333,7 +347,18 @@ childHandlers['Color']=function(f,c,n,seen)
 end
 childHandlers['TexCoords']=function(f,c,n,seen)
     local b=c.a
- f:SetTexCoord(tonumber(b.left) or 0,tonumber(b.right) or 1,tonumber(b.top) or 0,tonumber(b.bottom) or 1)
+    local rect=c.children[1]
+    if rect and rect.tag=='Rect' then
+        local r=rect.a
+        f:SetTexCoord(
+            tonumber(r.ULx) or 0,tonumber(r.ULy) or 0,
+            tonumber(r.LLx) or 0,tonumber(r.LLy) or 1,
+            tonumber(r.URx) or 1,tonumber(r.URy) or 0,
+            tonumber(r.LRx) or 1,tonumber(r.LRy) or 1
+        )
+    else
+        f:SetTexCoord(tonumber(b.left) or 0,tonumber(b.right) or 1,tonumber(b.top) or 0,tonumber(b.bottom) or 1)
+    end
 end
 childHandlers['BarTexture']=function(f,c,n,seen)
     local b=c.a

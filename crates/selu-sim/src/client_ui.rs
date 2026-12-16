@@ -50,6 +50,135 @@ pub(crate) fn install(lua: &Lua, ctx: &crate::Ctx) -> mlua::Result<()> {
             "empty",
             Some("C_PetBattles"),
         ),
+        (
+            "C_PetBattles.GetSelectedAction",
+            "empty",
+            Some("C_PetBattles"),
+        ),
+        ("C_PetBattles.GetNumPets", "count", Some("C_PetBattles")),
+        ("C_PetBattles.IsInBattle", "false", Some("C_PetBattles")),
+        ("C_PetBattles.GetBattleState", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetHealth", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetMaxHealth", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetActivePet", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetAbilityInfo", "empty", Some("C_PetBattles")),
+        (
+            "C_PetBattles.GetAbilityState",
+            "ability_state",
+            Some("C_PetBattles"),
+        ),
+        (
+            "C_PetBattles.ShouldShowPetSelect",
+            "false",
+            Some("C_PetBattles"),
+        ),
+        ("C_PetBattles.GetNumAuras", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetPetType", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetPower", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetSpeed", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetLevel", "count", Some("C_PetBattles")),
+        ("C_PetBattles.GetXP", "pair_counts", Some("C_PetBattles")),
+        ("C_PetBattles.GetStateValue", "count", Some("C_PetBattles")),
+        (
+            "C_PetBattles.GetTurnTimeInfo",
+            "pair_counts",
+            Some("C_PetBattles"),
+        ),
+        (
+            "C_PetBattles.IsWaitingOnOpponent",
+            "false",
+            Some("C_PetBattles"),
+        ),
+        ("C_PetBattles.IsPlayerNPC", "false", Some("C_PetBattles")),
+        ("C_PetBattles.IsWildBattle", "false", Some("C_PetBattles")),
+        (
+            "C_PetBattles.IsSkipAvailable",
+            "false",
+            Some("C_PetBattles"),
+        ),
+        (
+            "C_PetBattles.CanActivePetSwapOut",
+            "false",
+            Some("C_PetBattles"),
+        ),
+        ("C_PetBattles.CanPetSwapIn", "false", Some("C_PetBattles")),
+        (
+            "C_PetBattles.IsTrapAvailable",
+            "false",
+            Some("C_PetBattles"),
+        ),
+        (
+            "C_WowTokenPublic.GetCommerceSystemStatus",
+            "token_status",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.CancelRedeem",
+            "empty",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.SetBalanceAmountString",
+            "empty",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.GetBalanceRedemptionInfo",
+            "empty",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.GetGameTimeRedemptionInfo",
+            "empty",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.GetRemainingGameTime",
+            "count",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.GetPriceLockDuration",
+            "count",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.GetTokenCount",
+            "count",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.CanRedeemForBalance",
+            "false",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.GetBalanceRedeemAmount",
+            "count",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.WillKickFromWorld",
+            "false",
+            Some("C_WowTokenUI"),
+        ),
+        (
+            "C_WowTokenSecure.IsRedemptionStillValid",
+            "false",
+            Some("C_WowTokenUI"),
+        ),
+        ("C_AuthChallenge.SetFrame", "empty", Some("C_CatalogShop")),
+        ("C_AuthChallenge.Submit", "empty", Some("C_CatalogShop")),
+        ("C_AuthChallenge.Cancel", "empty", Some("C_CatalogShop")),
+        (
+            "C_AuthChallenge.OnTabPressed",
+            "empty",
+            Some("C_CatalogShop"),
+        ),
+        ("BNGetNumFriends", "four_counts", None),
+        ("GetChannelList", "empty", None),
+        ("GetSpellConfirmationPromptsInfo", "list", None),
+        ("GetActiveLootRollIDs", "list", None),
         // No assisted-combat rotation suggests a spell in the baseline world.
         (
             "C_AssistedCombat.GetActionSpell",
@@ -142,6 +271,18 @@ pub(crate) fn install(lua: &Lua, ctx: &crate::Ctx) -> mlua::Result<()> {
                 context.not_simulated(path);
                 Ok(match shape {
                     "count" => mlua::MultiValue::from_vec(vec![Value::Integer(0)]),
+                    "pair_counts" => mlua::MultiValue::from_vec(vec![Value::Integer(0); 2]),
+                    "four_counts" => mlua::MultiValue::from_vec(vec![Value::Integer(0); 4]),
+                    "ability_state" => mlua::MultiValue::from_vec(vec![
+                        Value::Boolean(false),
+                        Value::Integer(0),
+                        Value::Integer(0),
+                    ]),
+                    "token_status" => mlua::MultiValue::from_vec(vec![
+                        Value::Boolean(false),
+                        Value::Integer(0),
+                        Value::Boolean(false),
+                    ]),
                     "roles" => mlua::MultiValue::from_vec(vec![Value::Boolean(false); 3]),
                     "features" => mlua::MultiValue::from_vec(vec![Value::Boolean(false); 2]),
                     "list" => mlua::MultiValue::from_vec(vec![Value::Table(lua.create_table()?)]),
@@ -530,7 +671,7 @@ mod tests {
         s.eval("function GetNumSpecializations() return 7 end")
             .unwrap();
         super::install(s.lua(), s.sim().ctx()).unwrap();
-        s.eval("assert(ResurrectGetOfferer()==nil);assert(GetNumSpecializations()==7);assert(GetMaxBattlefieldID()==0);assert(GuildControlGetNumRanks()==0);assert(C_PetJournal.GetNumPetsNeedingFanfare()==0);assert(C_AzeriteItem.FindActiveAzeriteItem()==nil);assert(select('#',C_PetBattles.GetAllEffectNames())==0); local a,b,c=C_LFGList.GetAvailableRoles();assert(a==false and b==false and c==false)").unwrap();
+        s.eval("assert(ResurrectGetOfferer()==nil);assert(GetNumSpecializations()==7);assert(GetMaxBattlefieldID()==0);assert(GuildControlGetNumRanks()==0);assert(C_PetJournal.GetNumPetsNeedingFanfare()==0);assert(C_AzeriteItem.FindActiveAzeriteItem()==nil);assert(select('#',C_PetBattles.GetAllEffectNames())==0);assert(C_PetBattles.IsInBattle()==false and C_PetBattles.GetNumPets()==0 and C_PetBattles.GetBattleState()==0);assert(select('#',GetChannelList())==0);assert(type(GetSpellConfirmationPromptsInfo())=='table' and type(GetActiveLootRollIDs())=='table');local t,o,f,fo=BNGetNumFriends();assert(t==0 and o==0 and f==0 and fo==0); local a,b,c=C_LFGList.GetAvailableRoles();assert(a==false and b==false and c==false)").unwrap();
     }
     #[test]
     fn animation_restart_rewinds_and_model_properties_are_per_region() {

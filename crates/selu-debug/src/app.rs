@@ -3840,8 +3840,21 @@ impl Studio {
                     }
                 }
                 (Some(TextureFill::File(name) | TextureFill::Atlas(name)), _) => {
-                    let key = if r.visual.desaturated {
-                        format!("\0desaturated:{name}")
+                    let pixel_blend = if r.visual.blend.eq_ignore_ascii_case("ALPHAKEY") {
+                        "alphakey"
+                    } else if r.visual.blend.eq_ignore_ascii_case("DISABLE") {
+                        "disable"
+                    } else if r.visual.blend.eq_ignore_ascii_case("MOD") {
+                        "mod"
+                    } else {
+                        ""
+                    };
+                    let key = if r.visual.desaturated || !pixel_blend.is_empty() {
+                        format!(
+                            "\0d{}:b{}:{name}",
+                            u8::from(r.visual.desaturated),
+                            pixel_blend
+                        )
                     } else {
                         name.clone()
                     };
@@ -3860,11 +3873,48 @@ impl Studio {
                             if r.visual.desaturated {
                                 crate::textures::desaturate(&mut image);
                             }
+                            if !pixel_blend.is_empty() {
+                                crate::textures::apply_blend_pixels(&mut image, &r.visual.blend);
+                            }
                             ui.ctx()
                                 .load_texture(&key, image, egui::TextureOptions::LINEAR)
                         })
                     });
                     if let Ok(texture) = cached {
+                        let c = r.visual.tint;
+                        let tex_tint = if r.visual.blend.eq_ignore_ascii_case("MOD") {
+                            let a = r.alpha.clamp(0.0, 1.0) as f32
+                                * if r.visible { 1.0 } else { 0.3 }
+                                * c[3].clamp(0.0, 1.0);
+                            Color32::from_rgba_unmultiplied(
+                                255,
+                                255,
+                                255,
+                                (a * 255.0).round() as u8,
+                            )
+                        } else {
+                            fade(
+                                r,
+                                Color32::from_rgba_unmultiplied(
+                                    (c[0] * 255.0) as u8,
+                                    (c[1] * 255.0) as u8,
+                                    (c[2] * 255.0) as u8,
+                                    (c[3] * 255.0) as u8,
+                                ),
+                            )
+                        };
+                        if let Some(corners) = r.visual.uv_corners
+                            && !r.visual.tile[0]
+                            && !r.visual.tile[1]
+                        {
+                            painter.add(egui::Shape::mesh(uv_corner_mesh(
+                                texture.id(),
+                                rect,
+                                corners,
+                                tex_tint,
+                            )));
+                            continue;
+                        }
                         let mut uv = r.visual.uv;
                         let dimensions = texture.size();
                         for axis in 0..2 {
@@ -3877,7 +3927,6 @@ impl Studio {
                                     } / dimensions[axis].max(1) as f32;
                             }
                         }
-                        let c = r.visual.tint;
                         let xs = texture_axis(
                             uv[0],
                             uv[1],
@@ -3911,15 +3960,7 @@ impl Studio {
                                         ),
                                     ),
                                     ERect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
-                                    fade(
-                                        r,
-                                        Color32::from_rgba_unmultiplied(
-                                            (c[0] * 255.0) as u8,
-                                            (c[1] * 255.0) as u8,
-                                            (c[2] * 255.0) as u8,
-                                            (c[3] * 255.0) as u8,
-                                        ),
-                                    ),
+                                    tex_tint,
                                 );
                             }
                         }
@@ -5101,13 +5142,66 @@ fn saved_dirs(path: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// Build a textured quad mesh for an 8-value WoW `SetTexCoord`
+/// `(ULx, ULy, LLx, LLy, URx, URy, LRx, LRy)`.
+pub(crate) fn uv_corner_mesh(
+    texture_id: egui::TextureId,
+    rect: ERect,
+    corners: [f32; 8],
+    color: Color32,
+) -> egui::Mesh {
+    let mut mesh = egui::Mesh::with_texture(texture_id);
+    let [ulx, uly, llx, lly, urx, ury, lrx, lry] = corners;
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_top(),
+        uv: Pos2::new(ulx, uly),
+        color,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_top(),
+        uv: Pos2::new(urx, ury),
+        color,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_bottom(),
+        uv: Pos2::new(lrx, lry),
+        color,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_bottom(),
+        uv: Pos2::new(llx, lly),
+        color,
+    });
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    mesh
+}
+
 /// The colour a region is painted with under its blend mode. egui blends
-/// premultiplied colours as `src + dst * (1 - src.a)`, so a colour with
-/// alpha 0 adds to what is below: the client's ADD (highlights, glows,
-/// rings on black). Other modes paint with normal alpha blending.
+/// premultiplied colours as `src + dst * (1 - src.a)`:
+/// - `ADD`: alpha 0 adds RGB to what is below (highlights, glows, rings on black).
+/// - `MOD`: multiplicative darkening (`src = (0, 0, 0, (1 - luma) * a)` gives `dst * luma`).
+/// - `ALPHAKEY`: 1-bit alpha test (`a >= 128` opaque, else transparent).
+/// - `DISABLE`: ignores alpha and paints fully opaque.
+/// - `BLEND` (default): normal alpha blending.
 pub(crate) fn blended(mode: &str, c: Color32) -> Color32 {
     if mode.eq_ignore_ascii_case("ADD") {
         Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), 0)
+    } else if mode.eq_ignore_ascii_case("MOD") {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        let luma = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).round() as u8;
+        let dark = ((u16::from(255 - luma) * u16::from(a)) / 255) as u8;
+        Color32::from_rgba_premultiplied(0, 0, 0, dark)
+    } else if mode.eq_ignore_ascii_case("ALPHAKEY") {
+        if c.a() >= 128 {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            Color32::from_rgb(r, g, b)
+        } else {
+            Color32::TRANSPARENT
+        }
+    } else if mode.eq_ignore_ascii_case("DISABLE") {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        Color32::from_rgb(r, g, b)
     } else {
         c
     }
@@ -5125,5 +5219,47 @@ mod blend_tests {
         assert_eq!(blended("BLEND", ring), ring);
         // Black adds nothing: a black square disappears.
         assert_eq!(blended("ADD", Color32::BLACK), Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn mod_alphakey_and_disable_blend_modes() {
+        // MOD: white leaves destination untouched, black zeroes destination, 50% gray darkens ~50%.
+        assert_eq!(blended("MOD", Color32::WHITE), Color32::TRANSPARENT);
+        assert_eq!(blended("MOD", Color32::BLACK), Color32::BLACK);
+        let half = blended("MOD", Color32::from_gray(128));
+        assert_eq!((half.r(), half.g(), half.b()), (0, 0, 0));
+        assert!((half.a() as i16 - 127).abs() <= 1);
+
+        // ALPHAKEY: 1-bit cutout at alpha 128.
+        let translucent_high = Color32::from_rgba_unmultiplied(100, 150, 200, 180);
+        let translucent_low = Color32::from_rgba_unmultiplied(100, 150, 200, 60);
+        assert_eq!(blended("ALPHAKEY", translucent_high).a(), 255);
+        assert_eq!(blended("ALPHAKEY", translucent_low), Color32::TRANSPARENT);
+
+        // DISABLE: always opaque.
+        assert_eq!(blended("DISABLE", translucent_low).a(), 255);
+        assert_eq!(blended("DISABLE", translucent_high).a(), 255);
+    }
+
+    #[test]
+    fn uv_corner_mesh_preserves_eight_value_rotation_and_flips() {
+        let rect = ERect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(50.0, 80.0));
+        // 90-degree clockwise rotation: UL=(0,1), LL=(1,1), UR=(0,0), LR=(1,0).
+        let mesh = uv_corner_mesh(
+            egui::TextureId::Managed(1),
+            rect,
+            [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+            Color32::WHITE,
+        );
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.indices, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(mesh.vertices[0].pos, rect.left_top());
+        assert_eq!(mesh.vertices[0].uv, Pos2::new(0.0, 1.0));
+        assert_eq!(mesh.vertices[1].pos, rect.right_top());
+        assert_eq!(mesh.vertices[1].uv, Pos2::new(0.0, 0.0));
+        assert_eq!(mesh.vertices[2].pos, rect.right_bottom());
+        assert_eq!(mesh.vertices[2].uv, Pos2::new(1.0, 0.0));
+        assert_eq!(mesh.vertices[3].pos, rect.left_bottom());
+        assert_eq!(mesh.vertices[3].uv, Pos2::new(1.0, 1.0));
     }
 }

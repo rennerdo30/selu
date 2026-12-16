@@ -407,6 +407,7 @@ struct BlizzardSource {
 fn run_blizzard_addons(
     sim: &Vm,
     addons: Vec<loader::Toc>,
+    lod_bootstraps: Vec<loader::Toc>,
     client: Option<(&selu_gamedata::Storage, &Path)>,
     report: &mut loader::DefaultUiReport,
     progress: &mut dyn FnMut(&str),
@@ -425,18 +426,21 @@ fn run_blizzard_addons(
         }
     };
     let mut prepared = Vec::with_capacity(addons.len());
+    let mut prepared_bootstraps = Vec::with_capacity(lod_bootstraps.len());
     let mut legacy_names = Vec::new();
-    for toc in addons {
-        progress(&toc.name);
-        // A bad input file must not discard every successfully read chunk
-        // in the addon. The native error handler allows later files to load.
+    let read_toc_files = |toc: &loader::Toc,
+                          file_list: &[String],
+                          report: &mut loader::DefaultUiReport,
+                          legacy_names: &mut Vec<String>|
+     -> SimResult<Vec<(String, String)>> {
         let mut files = Vec::new();
-        for file in &toc.files {
+        for file in file_list {
             let single = loader::Toc {
                 name: toc.name.clone(),
                 dir: toc.dir.clone(),
                 metadata: Vec::new(),
                 files: vec![file.clone()],
+                bootstrap_files: Vec::new(),
             };
             match loader::read_files_client(&single, &mut |s| report.notes.push(s), client) {
                 Ok(chunks) => files.extend(chunks),
@@ -444,24 +448,48 @@ fn run_blizzard_addons(
             }
         }
         for (name, source) in &files {
-            // This is the simulator's own repeated bootstrap, not a
-            // client localization/legacy declaration site.
             if name != "@selu/xml-runtime" {
                 legacy_names.extend(crate::ui_metadata::register_text_refs(&sim.lua, source)?);
             }
         }
+        Ok(files)
+    };
+    for toc in lod_bootstraps {
+        let files = read_toc_files(&toc, &toc.bootstrap_files, report, &mut legacy_names)?;
+        if !files.is_empty() {
+            prepared_bootstraps.push((toc, files));
+        }
+    }
+    for toc in addons {
+        progress(&toc.name);
+        // A bad input file must not discard every successfully read chunk
+        // in the addon. The native error handler allows later files to load.
+        let mut all_files = toc.bootstrap_files.clone();
+        all_files.extend(toc.files.iter().cloned());
+        let files = read_toc_files(&toc, &all_files, report, &mut legacy_names)?;
         prepared.push((toc, files));
     }
     crate::legacy::prepare(&sim.lua, legacy_names)?;
-    for (toc, files) in prepared {
-        // Art of an addon read from the client resolves through client
-        // storage; only a folder on disk is an extra asset root.
-        if toc.dir.is_dir() {
-            crate::fonts::register_addon_root(sim.lua(), &toc.dir)?;
-        }
-        let ns = sim.lua.create_table()?;
+    let run_chunks = |toc: &loader::Toc,
+                      files: Vec<(String, String)>,
+                      report: &mut loader::DefaultUiReport|
+     -> SimResult<()> {
+        let ns = match sim
+            .lua
+            .named_registry_value::<Option<Table>>(&format!("selu:addon:{}", toc.name))?
+        {
+            Some(ns) => ns,
+            None => {
+                let ns = sim.lua.create_table()?;
+                sim.lua
+                    .set_named_registry_value(&format!("selu:addon:{}", toc.name), ns.clone())?;
+                ns
+            }
+        };
         let imported = modules.clone();
         let module_prefix = toc.name.clone();
+        let current_dir = std::rc::Rc::new(std::cell::RefCell::new(toc.name.clone()));
+        let dir_for_import = current_dir.clone();
         let environment = sim.lua.create_table()?;
         let metatable = sim.lua.create_table()?;
         metatable.raw_set("__index", sim.lua.globals())?;
@@ -470,22 +498,38 @@ fn run_blizzard_addons(
         environment.raw_set(
             "import",
             sim.lua.create_function(move |_, name: String| {
-                let key = if name.starts_with('.') {
-                    format!(
-                        "{module_prefix}/{}",
-                        name.trim_start_matches('.').replace('.', "/")
-                    )
+                let key = if let Some(rel) = name.strip_prefix('.') {
+                    format!("{}/{}", dir_for_import.borrow(), rel.replace('.', "/"))
                 } else {
                     name.replace('.', "/")
                 };
-                imported.raw_get::<Value>(key)
+                let value = imported.raw_get::<Value>(key.as_str())?;
+                if !value.is_nil() || !name.starts_with('.') {
+                    return Ok(value);
+                }
+                let fallback = format!(
+                    "{}/{}",
+                    module_prefix,
+                    name.trim_start_matches('.').replace('.', "/")
+                );
+                imported.raw_get::<Value>(fallback)
             })?,
         )?;
-        sim.lua
-            .set_named_registry_value(&format!("selu:addon:{}", toc.name), ns.clone())?;
         for (name, source) in files {
             if std::env::var_os("SELU_SIM_UI_LOAD_TRACE").is_some() {
                 eprintln!("Default UI source: {}: {name}", toc.name);
+            }
+            let rel_path = name.trim_start_matches('@').replace('\\', "/");
+            {
+                let mut dir = current_dir.borrow_mut();
+                dir.clear();
+                dir.push_str(&toc.name);
+                if let Some((parent, _)) = rel_path.rsplit_once('/')
+                    && !parent.is_empty()
+                {
+                    dir.push('/');
+                    dir.push_str(parent);
+                }
             }
             let result = dispatch(&sim.lua, &sim.ctx, || {
                 core::call_lua::<Value>(
@@ -514,15 +558,23 @@ fn run_blizzard_addons(
             });
             match result {
                 Ok(value) => {
-                    let key = name.trim_start_matches('@').replace('\\', "/");
                     modules.raw_set(
-                        format!("{}/{}", toc.name, key.trim_end_matches(".lua")),
+                        format!("{}/{}", toc.name, rel_path.trim_end_matches(".lua")),
                         value,
                     )?;
                 }
                 Err(error) => report.errors.push(format!("{}: {error}", toc.name)),
             }
         }
+        Ok(())
+    };
+    for (toc, files) in prepared {
+        // Art of an addon read from the client resolves through client
+        // storage; only a folder on disk is an extra asset root.
+        if toc.dir.is_dir() {
+            crate::fonts::register_addon_root(sim.lua(), &toc.dir)?;
+        }
+        run_chunks(&toc, files, report)?;
         report.addons_loaded += 1;
         lock(&sim.state).blizzard_loaded.insert(toc.name.clone());
         if let Err(error) = sim.fire(
@@ -531,6 +583,9 @@ fn run_blizzard_addons(
         ) {
             report.errors.push(error.to_string());
         }
+    }
+    for (btoc, bfiles) in prepared_bootstraps {
+        run_chunks(&btoc, bfiles, report)?;
     }
     Ok(())
 }
@@ -565,7 +620,7 @@ fn load_blizzard_lod(
         .as_deref()
         .map(|storage| (storage, source.root.as_path()));
     let _budget = core::BlizzardBootstrapBudget::new(&sim.lua, &sim.ctx);
-    run_blizzard_addons(sim, pending, client, &mut report, &mut |_| {})
+    run_blizzard_addons(sim, pending, Vec::new(), client, &mut report, &mut |_| {})
         .map_err(|e| mlua::Error::runtime(e.to_string()))?;
     for error in &report.errors {
         sim.ctx.log(format!("error: {error}"));
@@ -658,6 +713,45 @@ fn saved_key(config: &SessionConfig, toc: &loader::Toc, name: &str) -> String {
         "{:?}/{:?}/{:?}/{:?}/{name}",
         config.target, config.account, character, toc.name
     )
+}
+
+/// Fold high-cardinality numbered chat/emote/slash global probes into one
+/// concise note per family so session logs remain readable.
+fn fold_global_gap(key: &str) -> &str {
+    if let Some(rest) = key.strip_prefix("EMOTE") {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 {
+            let tail = &rest[digits..];
+            if tail == "_TOKEN" {
+                return "EMOTE<n>_TOKEN";
+            }
+            if let Some(cmd) = tail.strip_prefix("_CMD")
+                && !cmd.is_empty()
+                && cmd.bytes().all(|b| b.is_ascii_digit())
+            {
+                return "EMOTE<n>_CMD<n>";
+            }
+        }
+    }
+    if let Some(rest) = key.strip_prefix("SLASH_CHANNEL")
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return "SLASH_CHANNEL<n>";
+    }
+    if let Some(rest) = key.strip_prefix("SLASH_") {
+        let digits = rest.bytes().rev().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && digits < rest.len() {
+            let stem = &rest[..rest.len() - digits];
+            if stem
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return "SLASH_<name><n>";
+            }
+        }
+    }
+    key
 }
 
 fn register_family(vm: &Vm, prefix: &str, suffix: &str) -> SimResult<()> {
@@ -906,13 +1000,15 @@ impl Session {
         );
         let client = storage.as_deref().map(|s| (s, source_root.as_path()));
         let toc_target = self.config.toc_target();
-        let (addons, mut report) = loader::default_ui_order_client(
+        let (plan, mut report) = loader::default_ui_plan_client(
             &source_root,
             toc_target.as_deref(),
             storage.as_deref(),
             roots,
         )
         .map_err(runtime)?;
+        let addons = plan.addons;
+        let lod_bootstraps = plan.lod_bootstraps;
         report.notes.extend(source_notes);
         lock(&self.sim.state).blizzard_source = Some(BlizzardSource {
             root: source_root.clone(),
@@ -958,7 +1054,14 @@ impl Session {
         api.raw_set("IsAddOnLoaded", loaded.clone())?;
         self.sim.lua.globals().raw_set("IsAddOnLoaded", loaded)?;
         self.sim.lua.globals().raw_set("C_AddOns", api)?;
-        run_blizzard_addons(&self.sim, addons, client, &mut report, &mut progress)?;
+        run_blizzard_addons(
+            &self.sim,
+            addons,
+            lod_bootstraps,
+            client,
+            &mut report,
+            &mut progress,
+        )?;
         #[cfg(debug_assertions)]
         if std::env::var_os("SELU_SIM_PROFILE").is_some() {
             eprintln!(
@@ -1831,7 +1934,7 @@ impl Vm {
                     if let Some(value) = crate::sim_globals::lookup(lua, &key, &shape_ctx)? {
                         return Ok(value);
                     }
-                    shape_ctx.not_simulated(&key);
+                    shape_ctx.not_simulated(fold_global_gap(&key));
                     Ok(Value::Nil)
                 })?,
             )?;
@@ -2406,5 +2509,139 @@ mod print_handler_tests {
         assert!(session.prints().iter().any(|p| p == "hello world"));
         // The chat frame still receives it.
         session.eval("assert(CHAT[1] == 'hello world')").unwrap();
+    }
+
+    #[test]
+    fn fold_global_gap_groups_numbered_emote_and_slash_probes() {
+        let s = super::Session::new(Default::default()).unwrap();
+        s.eval("local _ = EMOTE1_CMD1, EMOTE2_CMD3, EMOTE42_TOKEN, EMOTE99_TOKEN, SLASH_CHANNEL1, SLASH_CHANNEL7, SLASH_CAST1, SLASH_WHISPER2, TotallyCustomGlobal").unwrap();
+        let notes: Vec<_> = s
+            .logs()
+            .into_iter()
+            .filter(|l| l.starts_with("not simulated:"))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "not simulated: EMOTE<n>_CMD<n>",
+                "not simulated: EMOTE<n>_TOKEN",
+                "not simulated: SLASH_CHANNEL<n>",
+                "not simulated: SLASH_<name><n>",
+                "not simulated: TotallyCustomGlobal",
+            ]
+        );
+    }
+
+    #[test]
+    fn create_line_and_c_widget_work_on_regions() {
+        let s = super::Session::new(Default::default()).unwrap();
+        s.eval(
+            "local f = CreateFrame('Frame', 'LineHost')
+             local l = f:CreateLine()
+             assert(l:GetObjectType() == 'Line' and l:IsObjectType('Texture'))
+             l:SetThickness(3)
+             assert(l:GetThickness() == 3)
+             l:SetStartPoint('TOPLEFT', f, 1, 2)
+             l:SetEndPoint('BOTTOMRIGHT', f, 3, 4)
+             local sp, sf, sx, sy = l:GetStartPoint()
+             assert(sp == 'TOPLEFT' and sf == f and sx == 1 and sy == 2)
+             local ep, ef, ex, ey = l:GetEndPoint()
+             assert(ep == 'BOTTOMRIGHT' and ef == f and ex == 3 and ey == 4)
+             assert(C_Widget.IsWidget(f) and C_Widget.IsFrameWidget(f) and C_Widget.IsRenderableWidget(f))
+             assert(C_Widget.IsWidget(l) and not C_Widget.IsFrameWidget(l) and C_Widget.IsRenderableWidget(l))
+             assert(not C_Widget.IsWidget({}) and not C_Widget.IsFrameWidget(nil))",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn xml_missing_method_error_names_script_method_and_frame() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("selu-xml-method-diag-{unique}"));
+        let addon = dir.join("Diag");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::write(addon.join("Diag.toc"), "Diag.xml\n").unwrap();
+        std::fs::write(
+            addon.join("Diag.xml"),
+            r#"<Ui><Frame name="BrokenMethodFrame"><Scripts><OnLoad method="DoesNotExist"/></Scripts></Frame></Ui>"#,
+        )
+        .unwrap();
+        let mut s = super::Session::new(super::SessionConfig::default()).unwrap();
+        let err = s.load_addon_dir(&addon).unwrap_err().to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.contains("OnLoad"), "expected script tag in: {err}");
+        assert!(
+            err.contains("DoesNotExist"),
+            "expected method name in: {err}"
+        );
+        assert!(
+            err.contains("BrokenMethodFrame"),
+            "expected frame name in: {err}"
+        );
+    }
+
+    #[test]
+    fn relative_import_resolves_sibling_inside_subdirectory() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("selu-import-rel-{unique}"));
+        let addon = root.join("Interface/AddOns/Blizzard_SubMod");
+        std::fs::create_dir_all(addon.join("Sub")).unwrap();
+        std::fs::write(
+            root.join("Interface/ui-toc-list.txt"),
+            "Interface\\AddOns\\Blizzard_SubMod\\Blizzard_SubMod.toc\n",
+        )
+        .unwrap();
+        std::fs::write(
+            addon.join("Blizzard_SubMod.toc"),
+            "Sub\\Helper.lua\nSub\\Consumer.lua\n",
+        )
+        .unwrap();
+        std::fs::write(addon.join("Sub/Helper.lua"), "return { value = 42 }\n").unwrap();
+        std::fs::write(
+            addon.join("Sub/Consumer.lua"),
+            "local H = import('.Helper'); SUBMOD_RESULT = H and H.value or -1\n",
+        )
+        .unwrap();
+        let mut s = super::Session::new(super::SessionConfig::default()).unwrap();
+        let report = s.load_default_ui(&root, |_| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        s.eval("assert(SUBMOD_RESULT == 42)").unwrap();
+    }
+
+    #[test]
+    fn xml_eight_value_texcoords_rect_populates_uv_corners() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("selu-xml-uv8-{unique}"));
+        let addon = dir.join("Uv8");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::write(addon.join("Uv8.toc"), "Uv8.xml\n").unwrap();
+        std::fs::write(
+            addon.join("Uv8.xml"),
+            r#"<Ui><Frame name="UvHost"><Size x="20" y="20"/><Layers><Layer level="ARTWORK"><Texture name="UvTex"><TexCoords><Rect ULx="0" ULy="1" LLx="1" LLy="1" URx="0" URy="0" LRx="1" LRy="0"/></TexCoords></Texture></Layer></Layers></Frame></Ui>"#,
+        )
+        .unwrap();
+        let mut s = super::Session::new(super::SessionConfig::default()).unwrap();
+        s.load_addon_dir(&addon).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let snap = s.snapshot().unwrap();
+        let tex = snap
+            .regions
+            .iter()
+            .find(|r| r.name.as_deref() == Some("UvTex"))
+            .unwrap();
+        assert_eq!(
+            tex.visual.uv_corners,
+            Some([0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0])
+        );
     }
 }

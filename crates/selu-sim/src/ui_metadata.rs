@@ -12,8 +12,20 @@ enum Node {
     Number(f64),
     Bool(bool),
     Ref(String),
+    Neg(Box<Node>),
+    BinOp(u8, Box<Node>, Box<Node>),
     Table(BTreeMap<String, Node>, Vec<Node>),
     Unknown,
+}
+impl Node {
+    fn needs_resolve(&self) -> bool {
+        match self {
+            Node::Ref(_) => true,
+            Node::Neg(inner) => inner.needs_resolve(),
+            Node::BinOp(_, lhs, rhs) => lhs.needs_resolve() || rhs.needs_resolve(),
+            _ => false,
+        }
+    }
 }
 #[derive(Clone, Debug)]
 enum Token {
@@ -73,9 +85,29 @@ pub(crate) fn register_text_refs(lua: &Lua, source: &str) -> mlua::Result<Vec<St
             {
                 Some(key)
             }
+            [Token::Word(key), Token::Mark(b'.'), Token::Mark(b'.')]
+                if at == 0
+                    || !matches!(token.get(at - 1), Some(Token::Mark(b'.' | b':' | b'['))) =>
+            {
+                Some(key)
+            }
+            [Token::Mark(b'.'), Token::Mark(b'.'), Token::Word(key)] if !projected => Some(key),
             _ => None,
         };
         if let Some(key) = key.filter(|k| candidate(k)) {
+            tags.raw_set(key.as_str(), true)?;
+        }
+    }
+    for window in token.windows(5) {
+        if let [
+            Token::Mark(b'['),
+            Token::Word(key),
+            Token::Mark(b']'),
+            Token::Mark(b'='),
+            Token::Text(_),
+        ] = window
+            && candidate(key)
+        {
             tags.raw_set(key.as_str(), true)?;
         }
     }
@@ -531,6 +563,36 @@ impl Parser {
     fn mark(&self, c: u8) -> bool {
         matches!(self.tokens.get(self.at),Some(Token::Mark(v)) if *v==c)
     }
+    fn expr(&mut self, depth: usize) -> Node {
+        let mut lhs = self.mul_div(depth);
+        while self.mark(b'+') || self.mark(b'-') {
+            let Token::Mark(op) = self.tokens[self.at] else {
+                break;
+            };
+            self.at += 1;
+            let rhs = self.mul_div(depth + 1);
+            lhs = match (lhs, rhs) {
+                (Node::Unknown, _) | (_, Node::Unknown) => Node::Unknown,
+                (l, r) => Node::BinOp(op, Box::new(l), Box::new(r)),
+            };
+        }
+        lhs
+    }
+    fn mul_div(&mut self, depth: usize) -> Node {
+        let mut lhs = self.value(depth);
+        while self.mark(b'*') || self.mark(b'/') {
+            let Token::Mark(op) = self.tokens[self.at] else {
+                break;
+            };
+            self.at += 1;
+            let rhs = self.value(depth + 1);
+            lhs = match (lhs, rhs) {
+                (Node::Unknown, _) | (_, Node::Unknown) => Node::Unknown,
+                (l, r) => Node::BinOp(op, Box::new(l), Box::new(r)),
+            };
+        }
+        lhs
+    }
     fn value(&mut self, depth: usize) -> Node {
         if depth > 64 {
             self.at += 1;
@@ -545,8 +607,18 @@ impl Parser {
             Token::Number(n) => Node::Number(n),
             Token::Mark(b'-') => match self.value(depth + 1) {
                 Node::Number(n) => Node::Number(-n),
-                _ => Node::Unknown,
+                Node::Unknown => Node::Unknown,
+                other => Node::Neg(Box::new(other)),
             },
+            Token::Mark(b'(') => {
+                let inner = self.expr(depth + 1);
+                if self.mark(b')') {
+                    self.at += 1;
+                    inner
+                } else {
+                    Node::Unknown
+                }
+            }
             Token::Word(s) if s == "true" || s == "false" => Node::Bool(s == "true"),
             Token::Word(mut s) => {
                 while self.mark(b'.') {
@@ -571,8 +643,8 @@ impl Parser {
                     {
                         let key = key.clone();
                         self.at += 2;
-                        let mut value = self.value(depth + 1);
-                        // Arithmetic/calls are not literal data. Do not accept
+                        let mut value = self.expr(depth + 1);
+                        // Calls and unsupported syntax are not literal data. Do not accept
                         // their first token as a valid partial constant.
                         if self.at < self.tokens.len()
                             && !self.mark(b',')
@@ -899,11 +971,43 @@ fn install_natives(lua: &Lua, ctx: &crate::Ctx, data: &Metadata) -> mlua::Result
     }
     Ok(())
 }
+fn as_number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) if n.is_finite() => Some(*n),
+        Value::Integer(n) => Some(*n as f64),
+        _ => None,
+    }
+}
 fn value(lua: &Lua, node: &Node) -> mlua::Result<Value> {
     Ok(match node {
         Node::Number(n) => Value::Number(*n),
         Node::Text(s) => Value::String(lua.create_string(s)?),
         Node::Bool(b) => Value::Boolean(*b),
+        Node::Neg(inner) => match as_number(&value(lua, inner)?) {
+            Some(n) => Value::Number(-n),
+            None => Value::Nil,
+        },
+        Node::BinOp(op, lhs, rhs) => {
+            let l = as_number(&value(lua, lhs)?);
+            let r = as_number(&value(lua, rhs)?);
+            match (l, r) {
+                (Some(l), Some(r)) => {
+                    let out = match op {
+                        b'+' => l + r,
+                        b'-' => l - r,
+                        b'*' => l * r,
+                        b'/' if r != 0.0 => l / r,
+                        _ => f64::NAN,
+                    };
+                    if out.is_finite() {
+                        Value::Number(out)
+                    } else {
+                        Value::Nil
+                    }
+                }
+                _ => Value::Nil,
+            }
+        }
         Node::Ref(path) => {
             let mut current = Value::Table(lua.globals());
             for part in path.split('.') {
@@ -1032,7 +1136,7 @@ fn apply(lua: &Lua, ctx: &crate::Ctx, data: &Metadata) -> mlua::Result<()> {
             .raw_get::<Option<Table>>(name)?
             .unwrap_or(lua.create_table()?);
         for (key, node) in values {
-            if !matches!(node, Node::Ref(_)) {
+            if !node.needs_resolve() {
                 table.raw_set(key.as_str(), value(lua, node)?)?;
             }
         }
@@ -1045,7 +1149,7 @@ fn apply(lua: &Lua, ctx: &crate::Ctx, data: &Metadata) -> mlua::Result<()> {
         let parent: Table = lua.globals().raw_get(namespace)?;
         let table: Table = parent.raw_get(name)?;
         for (key, node) in values {
-            if matches!(node, Node::Ref(_)) {
+            if node.needs_resolve() {
                 pending.push((table.clone(), format!("{path}.{key}"), key, node));
             }
         }
@@ -1326,7 +1430,7 @@ mod tests {
         )
         .unwrap();
         for expected in [7, 29] {
-            let text=r#"local x={Tables={{Name="Example",Type="Enumeration",Fields={{Name="Choice",EnumValue=EXPECTED}}},{Name="Options",Type="Constants",Values={{Name="Enabled",Value=true},{Name="Expression",Value=2+3},{Name="AliasA",Value=Constants.Options.AliasB},{Name="AliasB",Value=Enum.Example.Choice}}}}}; error('must never execute')"#.replace("EXPECTED",&expected.to_string());
+            let text=r#"local x={Tables={{Name="Example",Type="Enumeration",Fields={{Name="Choice",EnumValue=EXPECTED}}},{Name="Options",Type="Constants",Values={{Name="Enabled",Value=true},{Name="Expression",Value=2+3},{Name="Product",Value=Constants.Options.AliasA*2},{Name="Call",Value=foo(1)},{Name="AliasA",Value=Constants.Options.AliasB},{Name="AliasB",Value=Enum.Example.Choice}}}}}; error('must never execute')"#.replace("EXPECTED",&expected.to_string());
             std::fs::write(dir.join("Example.lua"), text).unwrap();
             let s = crate::Session::new(Default::default()).unwrap();
             install(
@@ -1340,9 +1444,12 @@ mod tests {
                 "assert(Enum.Example.Choice=={expected});assert(Constants.Options.Enabled==true)"
             ))
             .unwrap();
-            s.eval(&format!("assert(Constants.Options.AliasA=={expected})"))
-                .unwrap();
-            s.eval("assert(Constants.Options.Expression==nil)").unwrap();
+            s.eval(&format!(
+                "assert(Constants.Options.AliasA=={expected});assert(Constants.Options.Expression==5);assert(Constants.Options.Product=={})",
+                expected * 2
+            ))
+            .unwrap();
+            s.eval("assert(Constants.Options.Call==nil)").unwrap();
         }
     }
 }
@@ -1372,5 +1479,7 @@ mod string_use_tests {
         super::register_text_refs(s.lua(),"function Provider:Describe(label,tooltip) end;function Provider.Define(variable,variableType,name) end").unwrap();
         super::register_text_refs(s.lua(),"Provider:Describe(SELF_CROSS_FILE,SELF_EXPLANATION);Provider.Define('self','boolean',SELF_VARIABLE_NAME)").unwrap();
         s.eval("assert(SELF_CROSS_FILE=='SELF CROSS FILE' and SELF_EXPLANATION=='SELF EXPLANATION' and SELF_VARIABLE_NAME=='SELF VARIABLE NAME')").unwrap();
+        super::register_text_refs(s.lua(),"local a = SELF_CONCAT_LEFT .. ' ' .. SELF_CONCAT_RIGHT; local map = { [SELF_TABLE_KEY] = 'art' }").unwrap();
+        s.eval("assert(SELF_CONCAT_LEFT=='SELF CONCAT LEFT' and SELF_CONCAT_RIGHT=='SELF CONCAT RIGHT' and SELF_TABLE_KEY=='SELF TABLE KEY')").unwrap();
     }
 }

@@ -2072,7 +2072,7 @@ pub fn methods(kind: &str) -> &'static [(&'static str, &'static str)] {
             ("UnregisterAllEvents", ""),
             ("UnregisterEvent", "b"),
         ],
-        "Texture" => &[
+        "Texture" | "Line" => &[
             ("AddAccessRestrictions", ""),
             ("AddForbiddenAspects", ""),
             ("AddMaskTexture", ""),
@@ -2780,6 +2780,22 @@ pub fn inherits(kind: &str, wanted: &str) -> bool {
                 "SimpleAnimatableObjectAPI",
                 "SimpleFrameScriptObjectAPI",
                 "SimpleMaskTextureAPI",
+                "SimpleObjectAPI",
+                "SimpleRegionAPI",
+                "SimpleScriptRegionAPI",
+                "SimpleScriptRegionResizingAPI",
+                "SimpleTextureAPI",
+                "SimpleTextureBaseAPI",
+                "Texture",
+            ]
+            .contains(&wanted),
+            "Line" => [
+                "Line",
+                "Region",
+                "ScriptRegion",
+                "SimpleAnimatableObjectAPI",
+                "SimpleFrameScriptObjectAPI",
+                "SimpleLineAPI",
                 "SimpleObjectAPI",
                 "SimpleRegionAPI",
                 "SimpleScriptRegionAPI",

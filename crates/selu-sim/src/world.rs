@@ -882,7 +882,9 @@ end
 -- fires CVAR_UPDATE(name, value), as the client does.
 __selu_world_cvars = {uiScale='1',useUiScale='0',scriptErrors='0',cameraFov='90',statusText='1',statusTextDisplay='BOTH',
     ActionButtonUseKeyDown='1',chatStyle='classic',chatMouseScroll='1',nameplateShowEnemies='0',
-    minimapZoom='0',rotateMinimap='0',showTutorials='0',countdownForCooldowns='0'}
+    minimapZoom='0',rotateMinimap='0',showTutorials='0',countdownForCooldowns='0',lastTalkedToGM='',
+    raidFramesHealthBarColor='FFFFFFFF',raidFramesHealthBarColorBG='FF000000',
+    GamepadPossessBarOverride='1',GamepadStanceBarOverride='1'}
 local function cvarText(value) if value == true then return '1' elseif value == false then return '0' end; return tostring(value) end
 function GetCVar(name)
  local value = __selu_world_cvars[name]

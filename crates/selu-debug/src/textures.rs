@@ -149,7 +149,7 @@ mod mask_tests {
     }
 }
 
-/// BLP2 palette and uncompressed BGRA mip zero. Unsupported encodings are explicit.
+/// BLP1/BLP2 mip zero decoding via `selu_gamedata::blp`.
 fn blp(bytes: &[u8]) -> Result<eframe::egui::ColorImage, String> {
     let image = selu_gamedata::blp::decode(bytes)?;
     Ok(eframe::egui::ColorImage::from_rgba_unmultiplied(
@@ -219,4 +219,65 @@ pub fn desaturated_color(mut color: [f32; 4], enabled: bool) -> [f32; 4] {
         color[2] = gray;
     }
     color
+}
+
+/// Transform texture pixels for blend modes that cannot be expressed solely
+/// through a vertex colour under egui's premultiplied `src + dst * (1 - src.a)`
+/// pipeline: `ALPHAKEY` (1-bit alpha cutout), `DISABLE` (opaque), and `MOD`
+/// (multiplicative darkening: `src = (0, 0, 0, 1 - luma)` gives `dst * luma`).
+pub fn apply_blend_pixels(image: &mut eframe::egui::ColorImage, blend: &str) {
+    if blend.eq_ignore_ascii_case("ALPHAKEY") {
+        for pixel in &mut image.pixels {
+            let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+            *pixel = if a >= 128 {
+                eframe::egui::Color32::from_rgba_unmultiplied(r, g, b, 255)
+            } else {
+                eframe::egui::Color32::TRANSPARENT
+            };
+        }
+    } else if blend.eq_ignore_ascii_case("DISABLE") {
+        for pixel in &mut image.pixels {
+            let [r, g, b, _] = pixel.to_srgba_unmultiplied();
+            *pixel = eframe::egui::Color32::from_rgba_unmultiplied(r, g, b, 255);
+        }
+    } else if blend.eq_ignore_ascii_case("MOD") {
+        for pixel in &mut image.pixels {
+            let [r, g, b, _] = pixel.to_srgba_unmultiplied();
+            let luma = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).round() as u8;
+            *pixel = eframe::egui::Color32::from_rgba_premultiplied(0, 0, 0, 255 - luma);
+        }
+    }
+}
+
+#[cfg(test)]
+mod blend_pixel_tests {
+    use eframe::egui::{Color32, ColorImage};
+
+    #[test]
+    fn alphakey_disable_and_mod_transform_pixels() {
+        let pixels = vec![
+            Color32::from_rgba_unmultiplied(200, 100, 50, 200),
+            Color32::from_rgba_unmultiplied(200, 100, 50, 50),
+            Color32::WHITE,
+            Color32::BLACK,
+        ];
+
+        let mut ak = ColorImage::new([4, 1], pixels.clone());
+        super::apply_blend_pixels(&mut ak, "ALPHAKEY");
+        assert_eq!(ak.pixels[0].a(), 255);
+        assert!((ak.pixels[0].r() as i16 - 200).abs() <= 2);
+        assert!((ak.pixels[0].g() as i16 - 100).abs() <= 2);
+        assert_eq!(ak.pixels[1], Color32::TRANSPARENT);
+
+        let mut dis = ColorImage::new([4, 1], pixels.clone());
+        super::apply_blend_pixels(&mut dis, "DISABLE");
+        assert_eq!(dis.pixels[0].a(), 255);
+        assert_eq!(dis.pixels[1].a(), 255);
+
+        let mut m = ColorImage::new([4, 1], pixels);
+        super::apply_blend_pixels(&mut m, "MOD");
+        // White leaves destination untouched (alpha 0); black zeroes destination (alpha 255).
+        assert_eq!(m.pixels[2], Color32::TRANSPARENT);
+        assert_eq!(m.pixels[3], Color32::BLACK);
+    }
 }
