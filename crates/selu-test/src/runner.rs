@@ -685,10 +685,18 @@ fn run_file(shared: Shared, job: Job) -> FileResult {
     };
     let mut clock = Clock::new();
     let mut results = Vec::new();
+    let target_string = manifest.target_string();
+    let client_install = crate::client_assets::resolve(options, &target_string);
+    let text_install = if client_install.is_some() {
+        None
+    } else {
+        crate::client_assets::resolve_text_install(options, &target_string)
+    };
     let session = Rc::new(RefCell::new(
         Session::new(SessionConfig {
-            client_install: crate::client_assets::resolve(options, &manifest.target_string()),
-            target: Some(manifest.target_string()),
+            client_install,
+            text_install,
+            target: Some(target_string),
             manifest: Some(manifest.clone()),
             ..Default::default()
         })

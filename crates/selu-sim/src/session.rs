@@ -177,6 +177,9 @@ pub struct SessionConfig {
     pub manifest: Option<selu_manifest::Manifest>,
     /// Explicit read-only client install; None keeps deterministic offline sessions.
     pub client_install: Option<PathBuf>,
+    /// Optional read-only install root used solely to borrow sibling
+    /// GlobalStrings when `client_install` is None (target product not installed).
+    pub text_install: Option<PathBuf>,
     /// Explicit opt-in only; never read when None. Contents are not serialized.
     pub client_key_file: Option<PathBuf>,
     /// `flavour@version`, selecting flavour-specific `.toc` files.
@@ -209,6 +212,7 @@ impl Default for SessionConfig {
         SessionConfig {
             manifest: None,
             client_install: None,
+            text_install: None,
             client_key_file: None,
             target: None,
             ui_size: snapshot::DEFAULT_UI_SIZE,
@@ -771,7 +775,17 @@ impl Session {
         )?;
         crate::client_ui::install(&self.sim.lua, &self.sim.ctx)?;
         crate::bindings::install(&self.sim.lua)?;
-        crate::client_ui::load_strings(&self.sim.lua, &self.sim.ctx, source)?;
+        let donor_product = self
+            .config
+            .toc_target()
+            .map(|t| selu_manifest::product(t.split('@').next().unwrap_or("")).to_string());
+        crate::client_ui::load_strings_with_donor(
+            &self.sim.lua,
+            &self.sim.ctx,
+            source,
+            self.config.text_install.as_deref(),
+            donor_product.as_deref(),
+        )?;
         let mut events: HashSet<String> = self
             .config
             .manifest

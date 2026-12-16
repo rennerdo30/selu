@@ -62,6 +62,16 @@ pub fn checkout_branch(checkout: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn product_active_in_root(install: &Path, product: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(install.join(".build.info")) else {
+        // Fixture folders without `.build.info` keep using `product_folder`.
+        return true;
+    };
+    selu_gamedata::parse_build_info(&text)
+        .ok()
+        .is_some_and(|builds| builds.iter().any(|b| b.active && b.product == product))
+}
+
 /// Where a session for `target` reads Blizzard's interface code.
 ///
 /// The product's installed client comes first: its files are read from CASC,
@@ -74,7 +84,10 @@ pub fn ui_source(
     target: &str,
 ) -> (Option<PathBuf>, Option<String>) {
     let product = selu_manifest::product(target.split('@').next().unwrap_or(""));
-    if let Some(folder) = install.and_then(|root| product_folder(root, product)) {
+    if let Some(folder) = install
+        .filter(|root| product_active_in_root(root, product))
+        .and_then(|root| product_folder(root, product))
+    {
         return (Some(folder), None);
     }
     let Some(checkout) = configured.filter(|p| p.join("Interface/ui-toc-list.txt").is_file())
@@ -96,5 +109,46 @@ pub fn ui_source(
             )),
         ),
         _ => (Some(checkout.to_path_buf()), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orphaned_product_folder_falls_through_to_branch_verified_checkout() {
+        let root = std::env::temp_dir().join(format!("selu-ui-src-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let install = root.join("install");
+        let checkout = root.join("checkout");
+        std::fs::create_dir_all(install.join("_forever_")).unwrap();
+        std::fs::write(
+            install.join(".build.info"),
+            "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|Version!STRING:0|Product!STRING:0\n\
+             us|1|00000000000000000000000000000001|1.15.9.70576|wow_classic_era\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(checkout.join("Interface")).unwrap();
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::write(checkout.join("Interface/ui-toc-list.txt"), "").unwrap();
+
+        // Matching branch (`forever` for `wowf`) succeeds even though `_forever_` exists on disk.
+        std::fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/forever\n").unwrap();
+        let (picked, skipped) = ui_source(Some(&checkout), Some(&install), "wowf@1.60.1.70790");
+        assert_eq!(picked.as_deref(), Some(checkout.as_path()));
+        assert!(skipped.is_none());
+
+        // Wrong branch (`live` for `wowf`) is rejected.
+        std::fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/live\n").unwrap();
+        let (picked, skipped) = ui_source(Some(&checkout), Some(&install), "wowf@1.60.1.70790");
+        assert!(picked.is_none());
+        assert!(
+            skipped
+                .as_deref()
+                .is_some_and(|s| s.contains("on branch live") && s.contains("needs forever")),
+            "{skipped:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

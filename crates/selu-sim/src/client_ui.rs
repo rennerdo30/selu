@@ -292,10 +292,21 @@ pub(crate) fn install(lua: &Lua, ctx: &crate::Ctx) -> mlua::Result<()> {
 
 /// Prefer this client's strings; only permit synthetic labels if neither the
 /// client payload nor a source export exists. No account files are inspected.
+#[cfg(test)]
 pub(crate) fn load_strings(
     lua: &Lua,
     ctx: &crate::Ctx,
     source: &std::path::Path,
+) -> mlua::Result<()> {
+    load_strings_with_donor(lua, ctx, source, None, None)
+}
+
+pub(crate) fn load_strings_with_donor(
+    lua: &Lua,
+    ctx: &crate::Ctx,
+    source: &std::path::Path,
+    donor_root: Option<&std::path::Path>,
+    product: Option<&str>,
 ) -> mlua::Result<()> {
     let storage = crate::frames::arena::store(lua)
         .borrow()
@@ -403,6 +414,25 @@ pub(crate) fn load_strings(
             )?;
             ctx.log(format!("GlobalStrings source: {path}"));
         }
+    }
+    if !found
+        && let (Some(root), Some(product)) = (donor_root, product)
+        && let Some(strings) = crate::interface_text::borrow_for_product(
+            lua,
+            ctx,
+            root,
+            product,
+            "",
+            "product is not installed",
+        )
+    {
+        let started = std::time::Instant::now();
+        for (key, text) in &strings {
+            lua.globals().raw_set(key.as_str(), text.as_str())?;
+        }
+        crate::interface_text::timing("register_globals", product, started.elapsed());
+        lua.set_named_registry_value("selu.synthetic_strings", true)?;
+        return lua.globals().raw_set("__selu_synthetic_strings", true);
     }
     if !found {
         ctx.not_simulated("GlobalStrings unavailable from local CASC and source export; synthetic localized labels enabled");

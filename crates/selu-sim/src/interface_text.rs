@@ -82,26 +82,38 @@ fn readable(root: &Path, build: &selu_gamedata::BuildInfo) -> Option<Text> {
 }
 /// The global string names of `product`'s installed client and its version,
 /// read from the user's own game files (cached decoded text outside the
-/// repository). The values stay the game's at runtime.
+/// repository). When `product` is uninstalled or encrypted, falls back to the
+/// nearest readable sibling in `.build.info`. The values stay the game's at
+/// runtime.
 pub fn installed_names(root: &Path, product: &str) -> Option<InstalledNames> {
+    installed_names_with(root, product, readable)
+}
+fn installed_names_with(
+    root: &Path,
+    product: &str,
+    read: impl Fn(&Path, &selu_gamedata::BuildInfo) -> Option<Text>,
+) -> Option<InstalledNames> {
     let builds =
         selu_gamedata::parse_build_info(&std::fs::read_to_string(root.join(".build.info")).ok()?)
             .ok()?;
-    let own = builds.iter().find(|b| b.active && b.product == product)?;
+    let own = builds.iter().find(|b| b.active && b.product == product);
     let names = |text: Text| text.iter().map(|(name, _)| name.clone()).collect();
-    if let Some(text) = readable(root, own) {
+    if let Some(own) = own
+        && let Some(text) = read(root, own)
+    {
         return Some(InstalledNames {
             version: own.version.clone(),
             names: names(text),
             borrowed_from: None,
         });
     }
-    // The client's own table is unreadable (encrypted): the nearest readable
-    // sibling names them, as for the simulator's interface text.
-    for donor in candidates(&own.product, &own.version, &builds) {
-        if let Some(text) = readable(root, donor) {
+    let own_version = own.map(|b| b.version.as_str()).unwrap_or("");
+    // The client's own table is unavailable (uninstalled or encrypted): the
+    // nearest readable sibling names them, as for the simulator's interface text.
+    for donor in candidates(product, own_version, &builds) {
+        if let Some(text) = read(root, donor) {
             return Some(InstalledNames {
-                version: own.version.clone(),
+                version: own_version.to_string(),
                 names: names(text),
                 borrowed_from: Some(format!("{} {}", donor.product, donor.version)),
             });
@@ -173,13 +185,30 @@ pub(crate) fn borrow(
     own: &selu_gamedata::Storage,
     reason: &str,
 ) -> Option<Vec<(String, String)>> {
+    borrow_for_product(
+        lua,
+        ctx,
+        root,
+        &own.build.product,
+        &own.build.version,
+        reason,
+    )
+}
+pub(crate) fn borrow_for_product(
+    lua: &mlua::Lua,
+    ctx: &crate::Ctx,
+    root: &Path,
+    product: &str,
+    version: &str,
+    reason: &str,
+) -> Option<Vec<(String, String)>> {
     let started = std::time::Instant::now();
     let builds =
         selu_gamedata::parse_build_info(&std::fs::read_to_string(root.join(".build.info")).ok()?)
             .ok()?;
     let mut selected = None;
     let tags = lua.create_table().ok()?;
-    for build in candidates(&own.build.product, &own.build.version, &builds) {
+    for build in candidates(product, version, &builds) {
         // Donors are readable-only snapshots. User keys apply to the own client.
         let Some(strings) = readable(root, build) else {
             continue;
@@ -190,17 +219,24 @@ pub(crate) fn borrow(
         }
         timing("register_tags", &build.product, registration.elapsed());
         if selected.is_none() {
-            let description = format!(
-                "Interface text borrowed from {} {} ({}'s is unreadable: {reason})",
-                build.product, build.version, own.build.product
-            );
+            let description = if version.is_empty() {
+                format!(
+                    "Interface text borrowed from {} {} ({product}: {reason})",
+                    build.product, build.version
+                )
+            } else {
+                format!(
+                    "Interface text borrowed from {} {} ({product}'s is unreadable: {reason})",
+                    build.product, build.version
+                )
+            };
             ctx.log(description.clone());
             let _ = lua.set_named_registry_value("selu.interface_text_source", description);
             selected = Some(strings.to_vec());
         }
     }
     let _ = lua.globals().raw_set("__selu_string_tags", tags);
-    timing("borrow_total", &own.build.product, started.elapsed());
+    timing("borrow_total", product, started.elapsed());
     selected
 }
 #[cfg(test)]
@@ -243,5 +279,35 @@ mod tests {
             assert_eq!(family(p), "Classic");
         }
         assert_eq!(family("wowxptr"), "Mainline");
+    }
+    #[test]
+    fn absent_product_borrows_global_string_names_from_readable_sibling() {
+        let root = std::env::temp_dir().join(format!("selu-absent-donor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join(".build.info"),
+            "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|Version!STRING:0|Product!STRING:0\n\
+             us|1|00000000000000000000000000000001|12.1.5.70783|wow\n\
+             us|1|00000000000000000000000000000002|1.15.9.70576|wow_classic_era\n",
+        )
+        .unwrap();
+        // `wowf` is absent and `wow` is unreadable (e.g. encrypted); borrow from `wow_classic_era`.
+        let installed = installed_names_with(&root, "wowf", |_, b| {
+            (b.product == "wow_classic_era").then(|| {
+                Arc::new(vec![(
+                    "SELF_WRITTEN_PUSH_TEXT".to_string(),
+                    "Quest shared.".to_string(),
+                )])
+            })
+        })
+        .expect("should borrow from readable sibling");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(installed.version.is_empty());
+        assert_eq!(
+            installed.borrowed_from.as_deref(),
+            Some("wow_classic_era 1.15.9.70576")
+        );
+        assert_eq!(installed.names, vec!["SELF_WRITTEN_PUSH_TEXT"]);
     }
 }
