@@ -430,6 +430,7 @@ apply=function(f,n,seen)
     if a.enableMouseWheel then f:EnableMouseWheel(a.enableMouseWheel=='true') end
     if a.movable then f:SetMovable(a.movable=='true') end
     if a.clampedToScreen then f:SetClampedToScreen(a.clampedToScreen=='true') end
+    if a.clipChildren then f:SetClipsChildren(a.clipChildren=='true') end
     if a.registerForClicks then f:RegisterForClicks(unpack(names(a.registerForClicks))) end
     if a.registerForDrag then f:RegisterForDrag(unpack(names(a.registerForDrag))) end
     if a.autoFocus then f:SetAutoFocus(a.autoFocus=='true') end

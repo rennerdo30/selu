@@ -2644,4 +2644,39 @@ mod print_handler_tests {
             Some([0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0])
         );
     }
+
+    #[test]
+    fn xml_clip_children_sets_clip_rect_on_descendants() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("selu-xml-clip-{unique}"));
+        let addon = dir.join("ClipBox");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::write(addon.join("ClipBox.toc"), "ClipBox.xml\n").unwrap();
+        std::fs::write(
+            addon.join("ClipBox.xml"),
+            r#"<Ui><Frame name="ClipHost" clipChildren="true"><Size x="100" y="60"/><Anchors><Anchor point="BOTTOMLEFT" x="10" y="20"/></Anchors><Layers><Layer level="ARTWORK"><FontString name="ClipLine" text="overflow"/></Layer></Layers></Frame></Ui>"#,
+        )
+        .unwrap();
+        let mut s = super::Session::new(super::SessionConfig::default()).unwrap();
+        s.load_addon_dir(&addon).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        s.eval("assert(ClipHost:DoesClipChildren() == true)")
+            .unwrap();
+        let snap = s.snapshot().unwrap();
+        let line = snap
+            .regions
+            .iter()
+            .find(|r| r.name.as_deref() == Some("ClipLine"))
+            .unwrap();
+        let clip = line
+            .clip
+            .expect("child should inherit clip rect from XML clipChildren");
+        assert_eq!(
+            (clip.left, clip.bottom, clip.width, clip.height),
+            (10.0, 20.0, 100.0, 60.0)
+        );
+    }
 }
