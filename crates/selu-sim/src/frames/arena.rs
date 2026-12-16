@@ -185,7 +185,7 @@ pub fn identity_key() -> mlua::LightUserData {
 }
 
 pub fn is_region(kind: &str) -> bool {
-    matches!(kind, "Texture" | "FontString" | "MaskTexture")
+    matches!(kind, "Texture" | "FontString" | "MaskTexture" | "Line")
 }
 pub fn focus(a: &mut Arena, ctx: &crate::Ctx, target: Option<usize>) {
     let target = target.filter(|&i| a.regions[i].kind == "EditBox" && a.regions[i].visible);

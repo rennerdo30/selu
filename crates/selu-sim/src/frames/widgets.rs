@@ -260,6 +260,51 @@ pub fn install(lua: &Lua, ctx: &Ctx) -> mlua::Result<()> {
             Ok(list)
         })?,
     )?;
+    let widget_api = lua.create_table()?;
+    widget_api.raw_set(
+        "IsWidget",
+        lua.create_function(|_, value: Value| {
+            let Value::Table(t) = value else {
+                return Ok(false);
+            };
+            Ok(id(&t).is_ok())
+        })?,
+    )?;
+    widget_api.raw_set(
+        "IsFrameWidget",
+        lua.create_function(|lua, value: Value| {
+            let Value::Table(t) = value else {
+                return Ok(false);
+            };
+            let Ok(index) = id(&t) else {
+                return Ok(false);
+            };
+            let arena = store(lua);
+            let arena = arena.borrow();
+            Ok(arena
+                .regions
+                .get(index)
+                .is_some_and(|r| super::manifest::inherits(&r.kind, "Frame")))
+        })?,
+    )?;
+    widget_api.raw_set(
+        "IsRenderableWidget",
+        lua.create_function(|lua, value: Value| {
+            let Value::Table(t) = value else {
+                return Ok(false);
+            };
+            let Ok(index) = id(&t) else {
+                return Ok(false);
+            };
+            let arena = store(lua);
+            let arena = arena.borrow();
+            Ok(arena
+                .regions
+                .get(index)
+                .is_some_and(|r| super::manifest::inherits(&r.kind, "ScriptRegion")))
+        })?,
+    )?;
+    lua.globals().raw_set("C_Widget", widget_api)?;
     for forbidden in [false, true] {
         let ctx = ctx.clone();
         lua.globals().set(
@@ -652,7 +697,7 @@ pub fn create(
         // Lua performs known native method lookup directly. Crossing into Rust
         // for every colon call allocated a String and fetched a registry table.
         // Unknown fields still consult the manifest-shaped fallback below.
-        methods.set_metatable(Some(fallback_mt));
+        let _ = methods.set_metatable(Some(fallback_mt));
         mt.raw_set("__index", methods)?;
         let describe = match lua.named_registry_value::<Option<Function>>("selu.region_tostring")? {
             Some(function) => function,
@@ -671,7 +716,7 @@ pub fn create(
         lua.set_named_registry_value(&metakey, mt.clone())?;
         mt
     };
-    t.set_metatable(Some(mt));
+    let _ = t.set_metatable(Some(mt));
     if let Some(name) = name {
         lua.globals().set(name, t.clone())?;
     }
@@ -682,7 +727,7 @@ pub fn create(
     }
     Ok(t)
 }
-const METHODS: &str = "GetTexCoord GetNumMaskTextures GetMaskTexture UpdateMouseOverTooltip DrawNone DrawAll DrawBlob GetMapID ClearUnits AddUnit FinalizeUnits GetMouseOverUnits StartPlayerPing StopPlayerPing GetUiMapID GetPlayerPingScale RegisterForMouse SetParentKey ClearParentKey GetParentKey SetPlayerPingTexture SetUiMapID SetPlayerPingScale SetUnitColor SetFillTexture SetBorderTexture SetFillAlpha SetBorderAlpha SetBorderScalar SetQuestID SetMapID SetPassThroughButtons SetDesaturated IsDesaturated IsMovable IsClampedToScreen SetMotionScriptsWhileDisabled SetCursorPosition GetCursorPosition HighlightText IsAutoFocus SetThumbTexture GetThumbTexture SetHorizTile SetVertTile GetHorizTile GetVertTile GetTextColor GetShadowColor GetVertexColor EnableKeyboard IsKeyboardEnabled SetPropagateKeyboardInput GetPropagateKeyboardInput EnableMouseWheel IsMouseWheelEnabled SetOrientation GetOrientation SetValueStep GetValueStep SetObeyStepOnDrag GetObeyStepOnDrag SetID GetID CreateAnimationGroup SetTextInsets GetTextInsets SetGradient SetGradientAlpha SetNonSpaceWrap SetEllipsis SetSpacing GetSpacing CanWordWrap CanNonSpaceWrap GetMaxLines IsTruncated SetFontObject GetFontObject Raise Lower SetClipsChildren DoesClipChildren GetScrollChild GetHorizontalScroll GetVerticalScroll GetHorizontalScrollRange GetVerticalScrollRange UpdateScrollChildRect SetShadowColor SetShadowOffset SetWordWrap SetMaxLines SetBlendMode GetName GetObjectType IsObjectType GetParent SetParent SetSize SetWidth SetHeight GetWidth GetHeight GetSize SetPoint GetPoint GetNumPoints ClearAllPoints SetAllPoints GetRect GetLeft GetRight GetTop GetBottom GetCenter SetScale GetScale GetEffectiveScale SetAlpha GetAlpha GetEffectiveAlpha SetFrameStrata GetFrameStrata SetFrameLevel GetFrameLevel SetDrawLayer GetDrawLayer Show Hide SetShown IsShown IsVisible IsProtected IsForbidden SetForbidden SetText GetText ClearText SetFont GetFont GetUnboundedStringWidth GetStringWidth GetStringHeight GetLineHeight SetTexture GetTexture SetAtlas SetColorTexture SetScript GetScript HookScript GetWindow SetWindow GetButtonState SetButtonState HasScript RegisterEvent IsEventRegistered UnregisterEvent UnregisterAllEvents CreateTexture CreateMaskTexture CreateFontString EnableMouse IsMouseEnabled SetMouseClickEnabled SetMouseMotionEnabled IsMouseClickEnabled IsMouseMotionEnabled Enable Disable IsEnabled SetChecked GetChecked SetValue GetValue SetMinMaxValues GetMinMaxValues SetFocus ClearFocus HasFocus StartMoving StopMovingOrSizing RegisterForClicks RegisterForDrag SetMovable SetClampedToScreen SetNormalTexture SetHighlightTexture SetPushedTexture SetAutoFocus SetMultiLine SetJustifyH SetJustifyV SetTextColor SetTexCoord SetVertexColor SetScrollChild SetHorizontalScroll SetVerticalScroll SetCooldown SetOwner GetOwner GetTextureFileID";
+const METHODS: &str = "SetThickness GetThickness SetStartPoint GetStartPoint SetEndPoint GetEndPoint CreateLine GetTexCoord GetNumMaskTextures GetMaskTexture UpdateMouseOverTooltip DrawNone DrawAll DrawBlob GetMapID ClearUnits AddUnit FinalizeUnits GetMouseOverUnits StartPlayerPing StopPlayerPing GetUiMapID GetPlayerPingScale RegisterForMouse SetParentKey ClearParentKey GetParentKey SetPlayerPingTexture SetUiMapID SetPlayerPingScale SetUnitColor SetFillTexture SetBorderTexture SetFillAlpha SetBorderAlpha SetBorderScalar SetQuestID SetMapID SetPassThroughButtons SetDesaturated IsDesaturated IsMovable IsClampedToScreen SetMotionScriptsWhileDisabled SetCursorPosition GetCursorPosition HighlightText IsAutoFocus SetThumbTexture GetThumbTexture SetHorizTile SetVertTile GetHorizTile GetVertTile GetTextColor GetShadowColor GetVertexColor EnableKeyboard IsKeyboardEnabled SetPropagateKeyboardInput GetPropagateKeyboardInput EnableMouseWheel IsMouseWheelEnabled SetOrientation GetOrientation SetValueStep GetValueStep SetObeyStepOnDrag GetObeyStepOnDrag SetID GetID CreateAnimationGroup SetTextInsets GetTextInsets SetGradient SetGradientAlpha SetNonSpaceWrap SetEllipsis SetSpacing GetSpacing CanWordWrap CanNonSpaceWrap GetMaxLines IsTruncated SetFontObject GetFontObject Raise Lower SetClipsChildren DoesClipChildren GetScrollChild GetHorizontalScroll GetVerticalScroll GetHorizontalScrollRange GetVerticalScrollRange UpdateScrollChildRect SetShadowColor SetShadowOffset SetWordWrap SetMaxLines SetBlendMode GetName GetObjectType IsObjectType GetParent SetParent SetSize SetWidth SetHeight GetWidth GetHeight GetSize SetPoint GetPoint GetNumPoints ClearAllPoints SetAllPoints GetRect GetLeft GetRight GetTop GetBottom GetCenter SetScale GetScale GetEffectiveScale SetAlpha GetAlpha GetEffectiveAlpha SetFrameStrata GetFrameStrata SetFrameLevel GetFrameLevel SetDrawLayer GetDrawLayer Show Hide SetShown IsShown IsVisible IsProtected IsForbidden SetForbidden SetText GetText ClearText SetFont GetFont GetUnboundedStringWidth GetStringWidth GetStringHeight GetLineHeight SetTexture GetTexture SetAtlas SetColorTexture SetScript GetScript HookScript GetWindow SetWindow GetButtonState SetButtonState HasScript RegisterEvent IsEventRegistered UnregisterEvent UnregisterAllEvents CreateTexture CreateMaskTexture CreateFontString EnableMouse IsMouseEnabled SetMouseClickEnabled SetMouseMotionEnabled IsMouseClickEnabled IsMouseMotionEnabled Enable Disable IsEnabled SetChecked GetChecked SetValue GetValue SetMinMaxValues GetMinMaxValues SetFocus ClearFocus HasFocus StartMoving StopMovingOrSizing RegisterForClicks RegisterForDrag SetMovable SetClampedToScreen SetNormalTexture SetHighlightTexture SetPushedTexture SetAutoFocus SetMultiLine SetJustifyH SetJustifyV SetTextColor SetTexCoord SetVertexColor SetScrollChild SetHorizontalScroll SetVerticalScroll SetCooldown SetOwner GetOwner GetTextureFileID";
 fn call(lua: &Lua, ctx: &Ctx, method: &str, args: MultiValue) -> mlua::Result<MultiValue> {
     let _profile = crate::profile::Span::new("frames.methods");
     if !ctx
@@ -1126,10 +1171,15 @@ fn call(lua: &Lua, ctx: &Ctx, method: &str, args: MultiValue) -> mlua::Result<Mu
         out!(MINIMAP_ZOOM_LEVELS);
     }
     if method == "GetZoom" {
-        out!(t.raw_get::<Option<f64>>("__selu_minimap_zoom")?.unwrap_or(0.0));
+        out!(
+            t.raw_get::<Option<f64>>("__selu_minimap_zoom")?
+                .unwrap_or(0.0)
+        );
     }
     if method == "SetZoom" {
-        let zoom = number(v.first(), 0.0).floor().clamp(0.0, MINIMAP_ZOOM_LEVELS - 1.0);
+        let zoom = number(v.first(), 0.0)
+            .floor()
+            .clamp(0.0, MINIMAP_ZOOM_LEVELS - 1.0);
         t.raw_set("__selu_minimap_zoom", zoom)?;
         out!(());
     }
@@ -1536,7 +1586,7 @@ fn call(lua: &Lua, ctx: &Ctx, method: &str, args: MultiValue) -> mlua::Result<Mu
     }
     if matches!(
         method,
-        "CreateTexture" | "CreateMaskTexture" | "CreateFontString"
+        "CreateTexture" | "CreateMaskTexture" | "CreateFontString" | "CreateLine"
     ) {
         let kind = &method[6..];
         let child = create(lua, ctx, kind, string(v.first()), Some(t.clone()))?;
@@ -1564,6 +1614,60 @@ fn call(lua: &Lua, ctx: &Ctx, method: &str, args: MultiValue) -> mlua::Result<Mu
             )?;
         }
         out!(child);
+    }
+    if matches!(
+        method,
+        "SetThickness"
+            | "GetThickness"
+            | "SetStartPoint"
+            | "GetStartPoint"
+            | "SetEndPoint"
+            | "GetEndPoint"
+    ) {
+        match method {
+            "SetThickness" => {
+                t.raw_set("__selu_line_thickness", number(v.first(), 1.0))?;
+                out!(());
+            }
+            "GetThickness" => {
+                out!(
+                    t.raw_get::<Option<f64>>("__selu_line_thickness")?
+                        .unwrap_or(1.0)
+                );
+            }
+            "SetStartPoint" | "SetEndPoint" => {
+                let key = if method == "SetStartPoint" {
+                    "__selu_line_start"
+                } else {
+                    "__selu_line_end"
+                };
+                let point = lua.create_table()?;
+                point.raw_set(1, string(v.first()).unwrap_or_else(|| "CENTER".into()))?;
+                point.raw_set(2, v.get(1).cloned().unwrap_or(Value::Nil))?;
+                point.raw_set(3, number(v.get(2), 0.0))?;
+                point.raw_set(4, number(v.get(3), 0.0))?;
+                t.raw_set(key, point)?;
+                out!(());
+            }
+            "GetStartPoint" | "GetEndPoint" => {
+                let key = if method == "GetStartPoint" {
+                    "__selu_line_start"
+                } else {
+                    "__selu_line_end"
+                };
+                if let Some(point) = t.raw_get::<Option<Table>>(key)? {
+                    out!((
+                        point.raw_get::<String>(1)?,
+                        point.raw_get::<Value>(2)?,
+                        point.raw_get::<f64>(3)?,
+                        point.raw_get::<f64>(4)?,
+                    ));
+                } else {
+                    out!(("CENTER", Value::Nil, 0.0, 0.0));
+                }
+            }
+            _ => unreachable!(),
+        }
     }
     if matches!(
         method,
@@ -2331,7 +2435,12 @@ fn call(lua: &Lua, ctx: &Ctx, method: &str, args: MultiValue) -> mlua::Result<Mu
                 // The client's WRAPMODE values (Blizzard_SharedXML/UI.xsd).
                 if !matches!(
                     mode.as_str(),
-                    "CLAMP" | "REPEAT" | "MIRROR" | "CLAMPTOBLACK" | "CLAMPTOBLACKADDITIVE" | "CLAMPTOWHITE"
+                    "CLAMP"
+                        | "REPEAT"
+                        | "MIRROR"
+                        | "CLAMPTOBLACK"
+                        | "CLAMPTOBLACKADDITIVE"
+                        | "CLAMPTOWHITE"
                 ) {
                     return Err(mlua::Error::runtime("invalid texture wrap mode"));
                 }

@@ -644,14 +644,14 @@ fn set_count_hook(lua: &Lua, budget: SharedBudget, interval: u32) {
     let stale = lua
         .app_data_ref::<Ctx>()
         .map(|ctx| ctx.stale_sources.clone());
-    lua.set_hook(
+    let _ = lua.set_hook(
         HookTriggers::new().every_nth_instruction(interval),
         move |lua, debug| {
             if let Some(stale) = &stale {
-                reject_stale_sources(stale, &debug)?;
+                reject_stale_sources(stale, debug)?;
             } else {
                 // Initial VM wiring installs the hook before the context datum.
-                reject_stale(lua, &debug)?;
+                reject_stale(lua, debug)?;
             }
             budget_instruction(lua, &budget, interval)
         },
@@ -670,10 +670,10 @@ pub(crate) fn target_thread(lua: &Lua, ctx: &Ctx, thread: Option<mlua::Thread>) 
                 current.used = current.used.saturating_add(u64::from(HOOK_INTERVAL));
             }
         }
-        thread.set_hook(
+        let _ = thread.set_hook(
             HookTriggers::new().every_nth_instruction(1),
             move |lua, debug| {
-                reject_stale_sources(&stale, &debug)?;
+                reject_stale_sources(&stale, debug)?;
                 budget_instruction(lua, &budget, 1)
             },
         );
@@ -926,6 +926,10 @@ pub(crate) fn install_secure_range(lua: &Lua, ctx: &Ctx) -> mlua::Result<()> {
         struct Restore {budget:SharedBudget,depth:usize}
         impl Drop for Restore {fn drop(&mut self){self.budget.borrow_mut().callback_depth=self.depth;}}
         let _restore=Restore{budget:ctx.budget.clone(),depth:ctx.budget.borrow_mut().callback_depth};
+        // Charge one callback entry and depth level for the range call itself;
+        // per-element work remains bounded by the instruction budget and any
+        // nested callback entries inside the loop body.
+        begin_callback(lua,&ctx)?;
         let mut args=extra;
         args.push_front(mlua::Value::Function(callback));args.push_front(mlua::Value::Table(values));
         args.push_front(mlua::Value::Function(lua.registry_value::<mlua::Function>(&report)?));
@@ -946,14 +950,13 @@ pub(crate) fn install_secure_range(lua: &Lua, ctx: &Ctx) -> mlua::Result<()> {
             }
             mlua::ffi::lua_pushnil(state);
             while mlua::ffi::lua_next(state,3)!=0 {
-                if let Err(error)=begin_callback(lua,&ctx) {failure=Some(error);break;}
+                if let Err(error)=check_budget(&ctx) {failure=Some(error);break;}
                 ctx.taint.borrow_mut().current=saved_taint.clone();
                 mlua::ffi::lua_pushvalue(state,4);
                 mlua::ffi::lua_pushvalue(state,top+1);
                 mlua::ffi::lua_pushvalue(state,top+2);
                 for index in 5..=top {mlua::ffi::lua_pushvalue(state,index);}
                 let status=mlua::ffi::lua_pcall(state,top-2,0,1);
-                end_callback(&ctx);
                 if status!=0 {
                     mlua::ffi::lua_pushvalue(state,2);mlua::ffi::lua_insert(state,-2);
                     if mlua::ffi::lua_pcall(state,1,0,0)!=0 {
@@ -1063,6 +1066,7 @@ pub(crate) fn renew_callback_budget(ctx: &Ctx) {
     let mut b = ctx.budget.borrow_mut();
     if !b.exhausted {
         b.callbacks = 0;
+        b.pending_tasks = 0;
     }
 }
 

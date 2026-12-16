@@ -167,6 +167,11 @@ pub struct DefaultUiReport {
     pub elapsed: std::time::Duration,
 }
 
+pub struct DefaultUiPlan {
+    pub addons: Vec<Toc>,
+    pub lod_bootstraps: Vec<Toc>,
+}
+
 /// Preserve the source list's order, promoting LoadFirst roots and walking
 /// dependencies before dependants. LoadOnDemand addons load only as dependencies.
 pub fn default_ui_order(
@@ -181,6 +186,15 @@ pub(crate) fn default_ui_order_client(
     storage: Option<&selu_gamedata::Storage>,
     roots: Option<&[String]>,
 ) -> Result<(Vec<Toc>, DefaultUiReport), String> {
+    let (plan, report) = default_ui_plan_client(source, target, storage, roots)?;
+    Ok((plan.addons, report))
+}
+pub(crate) fn default_ui_plan_client(
+    source: &Path,
+    target: Option<&str>,
+    storage: Option<&selu_gamedata::Storage>,
+    roots: Option<&[String]>,
+) -> Result<(DefaultUiPlan, DefaultUiReport), String> {
     let root = source.canonicalize().map_err(|e| e.to_string())?;
     let mut report = DefaultUiReport::default();
     if let Some(roots) = roots {
@@ -324,7 +338,21 @@ pub(crate) fn default_ui_order_client(
             }
         }
     }
-    Ok((out, report))
+    let mut lod_bootstraps = Vec::new();
+    if roots.is_none() {
+        for toc in all.values() {
+            if !done.contains(&toc.name) && !toc.bootstrap_files.is_empty() {
+                lod_bootstraps.push(toc.clone());
+            }
+        }
+    }
+    Ok((
+        DefaultUiPlan {
+            addons: out,
+            lod_bootstraps,
+        },
+        report,
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +364,10 @@ pub struct Toc {
     pub metadata: Vec<(String, String)>,
     /// Files in load order, with forward slashes, relative to `dir`.
     pub files: Vec<String>,
+    /// Files marked `[Bootstrap]` in the TOC. For non-LoD addons these load
+    /// before `files`; for LoD addons these run during the client's startup
+    /// bootstrap pass before the addon itself is loaded on demand.
+    pub bootstrap_files: Vec<String>,
 }
 
 impl Toc {
@@ -391,26 +423,41 @@ pub fn parse_toc(name: &str, dir: &Path, text: &str) -> Toc {
 pub fn parse_toc_game(name: &str, dir: &Path, text: &str, game: Option<&str>) -> Toc {
     let mut metadata = Vec::new();
     let mut files = Vec::new();
+    let mut bootstrap_files = Vec::new();
     for line in text.lines() {
         let mut line = line.trim().trim_start_matches('\u{feff}').to_string();
         let mut allowed = true;
+        let mut bootstrap = false;
+        while let Some(start) = line.to_ascii_lowercase().find("[bootstrap]") {
+            bootstrap = true;
+            line.replace_range(start..start + "[bootstrap]".len(), "");
+        }
         for directive in [
             "AllowLoadGameType",
             "ExcludeLoadGameType",
             "AllowLoad",
             "AllowLoadEnvironment",
             "LoadIntoEnvironment",
+            "AllowLoadTextLocale",
         ] {
-            while let Some(start) = line
-                .to_ascii_lowercase()
-                .find(&format!("[{directive} ").to_ascii_lowercase())
-            {
+            let prefix_space = format!("[{directive} ").to_ascii_lowercase();
+            let prefix_colon = format!("[{directive}:").to_ascii_lowercase();
+            loop {
+                let lower = line.to_ascii_lowercase();
+                let (start, header_len) = if let Some(s) = lower.find(&prefix_space) {
+                    (s, prefix_space.len())
+                } else if let Some(s) = lower.find(&prefix_colon) {
+                    (s, prefix_colon.len())
+                } else {
+                    break;
+                };
                 let Some(end) = line[start..].find(']').map(|i| start + i) else {
                     break;
                 };
                 if let Some(game) = game {
-                    let matches = line[start + directive.len() + 2..end]
+                    let matches = line[start + header_len..end]
                         .split([',', ' '])
+                        .filter(|v| !v.trim().is_empty())
                         .any(|v| {
                             let v = v.trim();
                             if directive == "LoadIntoEnvironment" {
@@ -422,6 +469,9 @@ pub fn parse_toc_game(name: &str, dir: &Path, text: &str, game: Option<&str>) ->
                             if directive == "AllowLoad" {
                                 return v.eq_ignore_ascii_case("game")
                                     || v.eq_ignore_ascii_case("both");
+                            }
+                            if directive == "AllowLoadTextLocale" {
+                                return v.eq_ignore_ascii_case("enUS");
                             }
                             v == game
                                 || (v == "mainline" && game == "camelot")
@@ -446,6 +496,8 @@ pub fn parse_toc_game(name: &str, dir: &Path, text: &str, game: Option<&str>) ->
             }
         } else if line.is_empty() || line.starts_with('#') {
             continue;
+        } else if bootstrap {
+            bootstrap_files.push(line.replace('\\', "/"));
         } else {
             files.push(line.replace('\\', "/"));
         }
@@ -455,6 +507,7 @@ pub fn parse_toc_game(name: &str, dir: &Path, text: &str, game: Option<&str>) ->
         dir: dir.to_path_buf(),
         metadata,
         files,
+        bootstrap_files,
     }
 }
 
@@ -487,7 +540,7 @@ pub(crate) fn read_toc_target_client(
     let text = read_ui_text(&path, client, diagnostic)?;
     let mut toc = parse_toc_game(&name, dir, &text, ui.map(|ui| ui.game_type));
     if let Some(ui) = ui {
-        for file in &mut toc.files {
+        for file in toc.files.iter_mut().chain(toc.bootstrap_files.iter_mut()) {
             *file = file
                 .replace("[Family]", ui.family)
                 .replace("[Game]", ui.game_folder);
@@ -829,5 +882,17 @@ mod tests {
         assert_eq!(toc.get("interface"), Some("120001"));
         assert_eq!(toc.list("SavedVariables"), ["A", "B"]);
         assert_eq!(toc.files, ["lib/util.lua", "main.lua"]);
+    }
+
+    #[test]
+    fn bootstrap_and_text_locale_directives_are_parsed() {
+        let toc = parse_toc_game(
+            "Demo",
+            Path::new("Demo"),
+            "## LoadOnDemand: 1\n[Family]\\Demo_Bootstrap.lua [Bootstrap]\nru.lua [AllowLoadTextLocale ruRU]\nzh.lua [AllowLoadTextLocale: zhCN]\nen.lua [AllowLoadTextLocale enUS]\nmain.lua\n",
+            Some("camelot"),
+        );
+        assert_eq!(toc.bootstrap_files, ["[Family]/Demo_Bootstrap.lua"]);
+        assert_eq!(toc.files, ["en.lua", "main.lua"]);
     }
 }
