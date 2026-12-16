@@ -466,7 +466,7 @@ fn run_blizzard_addons(
         let metatable = sim.lua.create_table()?;
         metatable.raw_set("__index", sim.lua.globals())?;
         metatable.raw_set("__newindex", sim.lua.globals())?;
-        environment.set_metatable(Some(metatable));
+        environment.set_metatable(Some(metatable))?;
         environment.raw_set(
             "import",
             sim.lua.create_function(move |_, name: String| {
@@ -578,6 +578,7 @@ fn load_dynamic(
     dir: &Path,
     config: &SessionConfig,
     saved: &crate::saved::SavedSnapshot,
+    requested: Option<&mut Vec<PathBuf>>,
 ) -> SimResult<String> {
     let dir = dir.canonicalize().map_err(|e| runtime(e.to_string()))?;
     let toc = loader::read_toc_target(&dir, config.toc_target().as_deref()).map_err(runtime)?;
@@ -587,6 +588,11 @@ fn load_dynamic(
             return Err(runtime("cyclic addon dependencies".into()));
         }
         if state.loaded.contains(&dir) {
+            if let Some(requested) = requested
+                && !requested.contains(&dir)
+            {
+                requested.push(dir.clone());
+            }
             return Ok(toc.name);
         }
         state.loading.insert(dir.clone());
@@ -597,9 +603,14 @@ fn load_dynamic(
             .into_iter()
             .chain(toc.list("RequiredDeps"))
         {
-            load_dynamic(vm, &dir.parent().unwrap().join(dep), config, saved)?;
+            load_dynamic(vm, &dir.parent().unwrap().join(dep), config, saved, None)?;
         }
         register_addon_snapshot(vm, &dir, config)?;
+        if let Some(requested) = requested
+            && !requested.contains(&dir)
+        {
+            requested.push(dir.clone());
+        }
         lock(&vm.state).loaded.push(dir.clone());
         Session::load_into(vm, &dir, config, saved)?;
         lock(&vm.state).loading.remove(&dir);
@@ -1262,10 +1273,6 @@ impl Session {
     /// Load an addon folder through its `.toc` and fire `ADDON_LOADED`.
     /// Returns the addon name.
     pub fn load_addon_dir(&mut self, dir: &Path) -> SimResult<String> {
-        let requested = dir.canonicalize().map_err(|e| runtime(e.to_string()))?;
-        if !self.requested_addons.contains(&requested) {
-            self.requested_addons.push(requested);
-        }
         let _profile = crate::profile::Span::new("addon.load");
         let _startup_layout = (!self.logged_in && self.default_ui_report.is_some())
             .then(|| crate::frames::arena::LayoutBatch::new(&self.sim.lua));
@@ -1287,7 +1294,13 @@ impl Session {
             dir.parent()
                 .ok_or_else(|| runtime("addon has no parent".into()))?,
         )?;
-        load_dynamic(&self.sim, dir, &self.config, &self.saved)
+        load_dynamic(
+            &self.sim,
+            dir,
+            &self.config,
+            &self.saved,
+            Some(&mut self.requested_addons),
+        )
     }
 
     fn install_lod(&self, root: &Path) -> SimResult<()> {
@@ -1328,7 +1341,7 @@ impl Session {
                 {
                     return load_blizzard_lod(&vm, &source, &name);
                 }
-                match load_dynamic(&vm, &own, &config, &saved) {
+                match load_dynamic(&vm, &own, &config, &saved, None) {
                     Ok(_) => Ok((Some(true), None)),
                     Err(error) => Ok((None, Some(error.to_string()))),
                 }
@@ -1797,7 +1810,7 @@ impl Vm {
                     Ok(Value::Nil)
                 })?,
             )?;
-            globals.set_metatable(Some(mt));
+            globals.set_metatable(Some(mt))?;
         }
         crate::sim_globals::install(&lua, &ctx)?;
         wow_api::install(&lua)?;

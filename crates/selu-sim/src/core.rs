@@ -644,14 +644,14 @@ fn set_count_hook(lua: &Lua, budget: SharedBudget, interval: u32) {
     let stale = lua
         .app_data_ref::<Ctx>()
         .map(|ctx| ctx.stale_sources.clone());
-    lua.set_hook(
+    let _ = lua.set_hook(
         HookTriggers::new().every_nth_instruction(interval),
         move |lua, debug| {
             if let Some(stale) = &stale {
-                reject_stale_sources(stale, &debug)?;
+                reject_stale_sources(stale, debug)?;
             } else {
                 // Initial VM wiring installs the hook before the context datum.
-                reject_stale(lua, &debug)?;
+                reject_stale(lua, debug)?;
             }
             budget_instruction(lua, &budget, interval)
         },
@@ -670,10 +670,10 @@ pub(crate) fn target_thread(lua: &Lua, ctx: &Ctx, thread: Option<mlua::Thread>) 
                 current.used = current.used.saturating_add(u64::from(HOOK_INTERVAL));
             }
         }
-        thread.set_hook(
+        let _ = thread.set_hook(
             HookTriggers::new().every_nth_instruction(1),
             move |lua, debug| {
-                reject_stale_sources(&stale, &debug)?;
+                reject_stale_sources(&stale, debug)?;
                 budget_instruction(lua, &budget, 1)
             },
         );

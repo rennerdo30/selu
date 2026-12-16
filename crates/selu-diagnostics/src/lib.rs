@@ -128,7 +128,7 @@ impl Diagnostic {
         }
         let mut writer = NoColor::new(Vec::new());
         let config = term::Config::default();
-        if term::emit(&mut writer, &config, &file, &cs).is_err() {
+        if term::emit_to_write_style(&mut writer, &config, &file, &cs).is_err() {
             return format!("[{}] {}", self.code, self.message);
         }
         String::from_utf8(writer.into_inner()).unwrap_or_else(|_| self.message.clone())

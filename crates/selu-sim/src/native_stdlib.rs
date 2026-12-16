@@ -39,7 +39,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         .unwrap_or(lua.create_table()?);
     strings.raw_set(
         "EscapeDecimalNonPrintables",
-        lua.create_function(|lua, value: mlua::String| {
+        lua.create_function(|lua, value: mlua::LuaString| {
             let bytes = value.as_bytes();
             let mut remaining = bytes.as_ref();
             let mut result = String::new();

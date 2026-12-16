@@ -1014,7 +1014,7 @@ fn missing(lua: &Lua, ctx: &crate::Ctx, table: &Table, path: &str) -> mlua::Resu
             Ok(Value::Nil)
         })?,
     )?;
-    table.set_metatable(Some(mt));
+    table.set_metatable(Some(mt))?;
     Ok(())
 }
 fn apply(lua: &Lua, ctx: &crate::Ctx, data: &Metadata) -> mlua::Result<()> {

@@ -255,6 +255,8 @@ fn assert_statement_coverage(input: &str, path: &str, lua: &str, map: &selu_sour
                 };
                 Some(vec![name.clone()])
             }
+            StmtKind::AddonDecl { globals, .. } => globals.first().map(|(n, _, _)| vec![n.clone()]),
+            StmtKind::ExportAddon { .. } => Some(vec!["SeluAPI".into()]),
         };
         if let Some(code) = code {
             let mut required = Vec::new();
