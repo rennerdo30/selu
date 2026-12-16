@@ -287,4 +287,5 @@ mod sb_tests {
     }
 }
 
-mod client_assets;
+pub mod client_assets;
+pub mod sim_run;

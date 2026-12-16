@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -206,6 +206,121 @@ pub fn resolve_text_install(options: &crate::RunOptions, target: &str) -> Option
     let product = selu_manifest::product(target.split('@').next()?);
     let roots = discovered_roots(&settings);
     pick_install_root(&roots, product, true)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledBuildInfo {
+    pub product: String,
+    pub version: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredInstall {
+    pub path: String,
+    pub builds: Vec<InstalledBuildInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiSourceStatus {
+    pub configured_path: Option<String>,
+    pub source: Option<String>,
+    pub valid: bool,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientEnvironment {
+    pub disable_client_assets: bool,
+    pub no_client_env: bool,
+    pub studio_settings_found: bool,
+    pub studio_client_install: Option<String>,
+    pub installs: Vec<DiscoveredInstall>,
+    pub ui_source: UiSourceStatus,
+}
+
+fn norm_path_str(p: &std::path::Path) -> String {
+    let text = p.to_string_lossy().replace('\\', "/");
+    if text.get(..2).is_some_and(|d| d.eq_ignore_ascii_case("D:")) {
+        format!("E:{}", &text[2..])
+    } else {
+        text
+    }
+}
+
+/// Inspect local WoW installations (`.build.info`) and Blizzard UI source
+/// configuration without reading or printing any secrets or decryption keys.
+pub fn inspect_environment() -> ClientEnvironment {
+    let studio_settings_found = std::env::var_os("APPDATA")
+        .map(|p| PathBuf::from(p).join("Selu/studio.toml").is_file())
+        .unwrap_or(false);
+    let settings = settings();
+    let no_client_env = std::env::var_os("SELU_NO_CLIENT").is_some();
+
+    let mut candidate_roots = Vec::new();
+    if let Some(root) = &settings.client_install {
+        candidate_roots.push(root.clone());
+    }
+    candidate_roots.extend(discovered_roots(&settings));
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut installs = Vec::new();
+    for root in candidate_roots {
+        let key = norm_path_str(&root).to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(root.join(".build.info")) else {
+            continue;
+        };
+        let Ok(builds) = selu_gamedata::parse_build_info(&text) else {
+            continue;
+        };
+        let active_builds: Vec<InstalledBuildInfo> = builds
+            .into_iter()
+            .filter(|b| b.active)
+            .map(|b| InstalledBuildInfo {
+                product: b.product,
+                version: b.version,
+                active: b.active,
+            })
+            .collect();
+        if !active_builds.is_empty() {
+            installs.push(DiscoveredInstall {
+                path: norm_path_str(&root),
+                builds: active_builds,
+            });
+        }
+    }
+
+    let env_ui_source = std::env::var_os("SELU_UI_SOURCE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let (ui_path, ui_origin) = match (env_ui_source, settings.default_ui_source.clone()) {
+        (Some(p), _) => (Some(p), Some("SELU_UI_SOURCE".to_string())),
+        (None, Some(p)) => (Some(p), Some("studio.toml".to_string())),
+        (None, None) => (None, None),
+    };
+    let ui_valid = ui_path
+        .as_ref()
+        .is_some_and(|p| p.join("Interface/ui-toc-list.txt").is_file());
+    let ui_branch = ui_path
+        .as_ref()
+        .and_then(|p| selu_sim::ui_source::checkout_branch(p));
+
+    ClientEnvironment {
+        disable_client_assets: settings.disable_client_assets,
+        no_client_env,
+        studio_settings_found,
+        studio_client_install: settings.client_install.as_deref().map(norm_path_str),
+        installs,
+        ui_source: UiSourceStatus {
+            configured_path: ui_path.as_deref().map(norm_path_str),
+            source: ui_origin,
+            valid: ui_valid,
+            branch: ui_branch,
+        },
+    }
 }
 
 #[cfg(test)]

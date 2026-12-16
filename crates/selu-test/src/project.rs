@@ -179,6 +179,196 @@ fn apply_metadata(toc: String, metadata: &[(String, String)]) -> String {
     text
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsonDiagnostic {
+    pub severity: String,
+    pub code: Option<String>,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub help: Option<String>,
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildOutput {
+    pub target: String,
+    pub dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildReport {
+    pub ok: bool,
+    pub command: String,
+    pub project: String,
+    pub targets: Vec<String>,
+    pub diagnostics: Vec<JsonDiagnostic>,
+    pub error_count: usize,
+    pub warning_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<Vec<BuildOutput>>,
+}
+
+impl BuildReport {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("build reports always serialize")
+    }
+}
+
+struct Sink {
+    json: bool,
+    diagnostics: Vec<JsonDiagnostic>,
+    outputs: Vec<BuildOutput>,
+}
+
+impl Sink {
+    fn human() -> Self {
+        Self {
+            json: false,
+            diagnostics: Vec::new(),
+            outputs: Vec::new(),
+        }
+    }
+
+    fn json() -> Self {
+        Self {
+            json: true,
+            diagnostics: Vec::new(),
+            outputs: Vec::new(),
+        }
+    }
+
+    fn diagnostic(&mut self, d: &Diagnostic, source: &str, target: Option<&str>) {
+        if self.json {
+            self.diagnostics.push(diagnostic_to_json(d, source, target));
+        } else {
+            eprint!("{}", d.render(source));
+        }
+    }
+
+    fn diagnostic_ln(&mut self, d: &Diagnostic, source: &str, target: Option<&str>) {
+        if self.json {
+            self.diagnostics.push(diagnostic_to_json(d, source, target));
+        } else {
+            eprintln!("{}", d.render(source));
+        }
+    }
+
+    fn fail_diagnostic(&mut self, d: &Diagnostic, source: &str, target: Option<&str>) -> ExitCode {
+        self.diagnostic(d, source, target);
+        ExitCode::FAILURE
+    }
+
+    fn error(
+        &mut self,
+        code: Option<&str>,
+        message: impl Into<String>,
+        file: Option<&str>,
+        target: Option<&str>,
+        raw_stderr: impl FnOnce(&str) -> String,
+    ) -> ExitCode {
+        let message = message.into();
+        if self.json {
+            self.diagnostics.push(JsonDiagnostic {
+                severity: "error".to_string(),
+                code: code.map(str::to_string),
+                message,
+                file: file.map(|f| f.replace('\\', "/")),
+                line: None,
+                column: None,
+                help: None,
+                target: target.map(str::to_string),
+            });
+        } else {
+            eprintln!("{}", raw_stderr(&message));
+        }
+        ExitCode::FAILURE
+    }
+
+    fn warning(
+        &mut self,
+        code: Option<&str>,
+        message: impl Into<String>,
+        target: Option<&str>,
+        raw_stderr: impl FnOnce(&str) -> String,
+    ) {
+        let message = message.into();
+        if self.json {
+            self.diagnostics.push(JsonDiagnostic {
+                severity: "warning".to_string(),
+                code: code.map(str::to_string),
+                message,
+                file: None,
+                line: None,
+                column: None,
+                help: None,
+                target: target.map(str::to_string),
+            });
+        } else {
+            eprintln!("{}", raw_stderr(&message));
+        }
+    }
+
+    fn note(&mut self, message: String, target: Option<&str>, quiet: bool) {
+        if self.json {
+            self.diagnostics.push(JsonDiagnostic {
+                severity: "note".to_string(),
+                code: None,
+                message,
+                file: None,
+                line: None,
+                column: None,
+                help: None,
+                target: target.map(str::to_string),
+            });
+        } else if !quiet {
+            println!("{message}");
+        }
+    }
+}
+
+fn line_col(source: &str, byte_offset: usize) -> (usize, usize) {
+    let mut offset = byte_offset.min(source.len());
+    while offset > 0 && !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let prefix = &source[..offset];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (line, col)
+}
+
+fn diagnostic_to_json(d: &Diagnostic, source: &str, target: Option<&str>) -> JsonDiagnostic {
+    let severity = match d.severity {
+        selu_diagnostics::Severity::Error => "error",
+        selu_diagnostics::Severity::Warning => "warning",
+    };
+    let (file, line, column) = match &d.span {
+        Some(span) => {
+            let (l, c) = line_col(source, span.start);
+            (Some(span.file.replace('\\', "/")), Some(l), Some(c))
+        }
+        None => (None, None, None),
+    };
+    let help = match (&d.help, &d.fix) {
+        (Some(h), Some(f)) => Some(format!("{h}; fix: {f}")),
+        (Some(h), None) => Some(h.clone()),
+        (None, Some(f)) => Some(f.clone()),
+        (None, None) => None,
+    };
+    JsonDiagnostic {
+        severity: severity.to_string(),
+        code: (!d.code.is_empty()).then(|| d.code.clone()),
+        message: d.message.clone(),
+        file,
+        line,
+        column,
+        help,
+        target: target.map(str::to_string),
+    }
+}
+
 fn fail(d: &Diagnostic, source: &str) -> ExitCode {
     eprint!("{}", d.render(source));
     ExitCode::FAILURE
@@ -205,6 +395,9 @@ pub fn build(
     target_override: Option<&str>,
     manifest_dir: Option<&Path>,
 ) -> Result<(), ExitCode> {
+    let mut sink = Sink::human();
+    let mut project_name = String::new();
+    let mut resolved_targets = Vec::new();
     build_impl(
         project_dir,
         target_override,
@@ -213,6 +406,9 @@ pub fn build(
         &[],
         false,
         false,
+        &mut sink,
+        &mut project_name,
+        &mut resolved_targets,
     )
 }
 pub fn build_tests(
@@ -221,6 +417,9 @@ pub fn build_tests(
     roots: &[String],
     manifest_dir: Option<&Path>,
 ) -> Result<(), ExitCode> {
+    let mut sink = Sink::human();
+    let mut project_name = String::new();
+    let mut resolved_targets = Vec::new();
     build_impl(
         project_dir,
         target_override,
@@ -229,6 +428,9 @@ pub fn build_tests(
         roots,
         false,
         true,
+        &mut sink,
+        &mut project_name,
+        &mut resolved_targets,
     )
 }
 /// Check source and saved schemas without lowering or writing build artifacts.
@@ -237,8 +439,86 @@ pub fn check_project(
     target: Option<&str>,
     manifests: Option<&Path>,
 ) -> Result<(), ExitCode> {
-    build_impl(project, target, manifests, true, &[], true, false)
+    let mut sink = Sink::human();
+    let mut project_name = String::new();
+    let mut resolved_targets = Vec::new();
+    build_impl(
+        project,
+        target,
+        manifests,
+        true,
+        &[],
+        true,
+        false,
+        &mut sink,
+        &mut project_name,
+        &mut resolved_targets,
+    )
 }
+
+/// Run `selu check` and return a structured report (emits nothing to stdout/stderr).
+pub fn check_report(
+    project_dir: &Path,
+    target_override: Option<&str>,
+    manifest_dir: Option<&Path>,
+) -> BuildReport {
+    run_report("check", project_dir, target_override, manifest_dir, true)
+}
+
+/// Run `selu build` and return a structured report (emits nothing to stdout/stderr).
+pub fn build_report(
+    project_dir: &Path,
+    target_override: Option<&str>,
+    manifest_dir: Option<&Path>,
+) -> BuildReport {
+    run_report("build", project_dir, target_override, manifest_dir, false)
+}
+
+fn run_report(
+    command: &str,
+    project_dir: &Path,
+    target_override: Option<&str>,
+    manifest_dir: Option<&Path>,
+    check_only: bool,
+) -> BuildReport {
+    let mut sink = Sink::json();
+    let mut project_name = String::new();
+    let mut targets = Vec::new();
+    let result = build_impl(
+        project_dir,
+        target_override,
+        manifest_dir,
+        true,
+        &[],
+        check_only,
+        false,
+        &mut sink,
+        &mut project_name,
+        &mut targets,
+    );
+    let error_count = sink
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == "error")
+        .count();
+    let warning_count = sink
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == "warning")
+        .count();
+    BuildReport {
+        ok: result.is_ok() && error_count == 0,
+        command: command.to_string(),
+        project: project_name,
+        targets,
+        diagnostics: sink.diagnostics,
+        error_count,
+        warning_count,
+        outputs: (!check_only).then_some(sink.outputs),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_impl(
     project_dir: &Path,
     target_override: Option<&str>,
@@ -247,22 +527,32 @@ fn build_impl(
     roots: &[String],
     check_only: bool,
     test_out: bool,
+    sink: &mut Sink,
+    project_name: &mut String,
+    report_targets: &mut Vec<String>,
 ) -> Result<(), ExitCode> {
     let timing = std::env::var_os("SELU_TIMINGS").is_some();
     let started = std::time::Instant::now();
     let config_path = project_dir.join("selu.toml");
     let config_text = std::fs::read_to_string(&config_path).map_err(|e| {
-        eprintln!("selu: cannot read {}: {e}", config_path.display());
-        ExitCode::FAILURE
+        sink.error(
+            None,
+            format!("cannot read {}: {e}", config_path.display()),
+            Some("selu.toml"),
+            None,
+            |m| format!("selu: {m}"),
+        )
     })?;
     let project: Project = toml::from_str(&config_text).map_err(|e| {
-        eprintln!(
-            "selu: invalid {}:
-{e}",
-            config_path.display()
-        );
-        ExitCode::FAILURE
+        sink.error(
+            None,
+            format!("invalid {}:\n{e}", config_path.display()),
+            Some("selu.toml"),
+            None,
+            |m| format!("selu: {m}"),
+        )
     })?;
+    *project_name = project.addon.name.clone();
     let check_options = selu_check::CheckOptions {
         strict_api: project.build.strict_api,
     };
@@ -277,12 +567,18 @@ fn build_impl(
         .iter()
         .any(|(api, reason)| api.trim().is_empty() || reason.trim().is_empty())
     {
-        eprintln!("selu: lint deny entries require an API and a written reason");
-        return Err(ExitCode::FAILURE);
+        return Err(sink.error(
+            None,
+            "lint deny entries require an API and a written reason",
+            Some("selu.toml"),
+            None,
+            |m| format!("selu: {m}"),
+        ));
     }
     let metadata = project.addon.metadata().map_err(|e| {
-        eprintln!("SELU0506: {e}");
-        ExitCode::FAILURE
+        sink.error(Some("SELU0506"), e, Some("selu.toml"), None, |m| {
+            format!("SELU0506: {m}")
+        })
     })?;
     let shared = project.build.layout == BuildLayout::Shared;
     let debug = project.build.debug;
@@ -290,8 +586,8 @@ fn build_impl(
     let project = project.addon;
 
     let src_dir = project_dir.join("src");
-    let sources = project_sources_roots(&src_dir, roots)?;
-    validate_saved_names(&sources, &project.name)?;
+    let sources = project_sources_roots_with_sink(&src_dir, roots, sink)?;
+    validate_saved_names(&sources, &project.name, sink)?;
 
     let target_strings: Vec<String> = match target_override {
         Some(t) => t
@@ -301,37 +597,45 @@ fn build_impl(
             .collect(),
         None => project.targets.clone(),
     };
+    *report_targets = target_strings.clone();
     if target_strings.is_empty() {
-        eprintln!("selu: no targets (set `targets` under [addon] in selu.toml or pass --target)");
-        return Err(ExitCode::FAILURE);
+        return Err(sink.error(
+            None,
+            "no targets (set `targets` under [addon] in selu.toml or pass --target)",
+            Some("selu.toml"),
+            None,
+            |m| format!("selu: {m}"),
+        ));
     }
     let mut lock = selu_manifest::lock::Lock::read(project_dir).map_err(|e| {
-        eprintln!("selu: {e}");
-        ExitCode::FAILURE
+        sink.error(None, e.to_string(), Some("selu.lock"), None, |m| {
+            format!("selu: {m}")
+        })
     })?;
-    let discovery = lock.discovery_targets(&target_strings).map_err(|e| {
-        eprintln!("selu: {e}");
-        ExitCode::FAILURE
-    })?;
-    let manifests = find_manifests(manifest_dir, project_dir, Some(&discovery))?;
-    let mut selected = lock.resolve(&target_strings, &manifests).map_err(|e| {
-        eprintln!("selu: {e}");
-        ExitCode::FAILURE
-    })?;
+    let discovery = lock
+        .discovery_targets(&target_strings)
+        .map_err(|e| sink.error(None, e.to_string(), None, None, |m| format!("selu: {m}")))?;
+    let manifests =
+        selu_manifest::resolution::discover(manifest_dir, project_dir, Some(&discovery))
+            .map_err(|d| sink.fail_diagnostic(&d, "", None))?;
+    let mut selected = lock
+        .resolve(&target_strings, &manifests)
+        .map_err(|e| sink.error(None, e.to_string(), None, None, |m| format!("selu: {m}")))?;
+    *report_targets = selected.iter().map(Manifest::target_string).collect();
     // The installed client names Blizzard's global strings; they become
     // typed string globals for this build only.
     for manifest in &mut selected {
-        if let Some(note) = crate::client_assets::add_global_strings(manifest)
-            && !quiet
-        {
-            println!("{note}");
+        if let Some(note) = crate::client_assets::add_global_strings(manifest) {
+            let target_id = manifest.target_string();
+            sink.note(note, Some(&target_id), quiet);
         }
     }
-    check_package_products(&sources, &selected)?;
+    check_package_products(&sources, &selected, sink)?;
     if !check_only {
         lock.write(project_dir).map_err(|e| {
-            eprintln!("selu: {e}");
-            ExitCode::FAILURE
+            sink.error(None, e.to_string(), Some("selu.lock"), None, |m| {
+                format!("selu: {m}")
+            })
         })?;
     }
     if shared
@@ -345,8 +649,13 @@ fn build_impl(
                     .collect::<std::collections::BTreeSet<_>>()
         })
     {
-        eprintln!("SELU0503: shared layout requires the same Lua dialect on every target");
-        return Err(ExitCode::FAILURE);
+        return Err(sink.error(
+            Some("SELU0503"),
+            "shared layout requires the same Lua dialect on every target",
+            Some("selu.toml"),
+            None,
+            |m| format!("SELU0503: {m}"),
+        ));
     }
     let multi = target_strings.len() > 1;
 
@@ -365,20 +674,32 @@ fn build_impl(
     let mut selu_api: Option<(String, selu_check::foreign::SeluApi)> = None;
     let old_saved: SavedFile = match std::fs::read_to_string(project_dir.join("selu.saved.toml")) {
         Ok(text) => toml::from_str(&text).map_err(|e| {
-            eprintln!("SELU0466: invalid selu.saved.toml: {e}");
-            ExitCode::FAILURE
+            sink.error(
+                Some("SELU0466"),
+                format!("invalid selu.saved.toml: {e}"),
+                Some("selu.saved.toml"),
+                None,
+                |m| format!("SELU0466: {m}"),
+            )
         })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => SavedFile::default(),
         Err(e) => {
-            eprintln!("SELU0466: cannot read selu.saved.toml: {e}");
-            return Err(ExitCode::FAILURE);
+            return Err(sink.error(
+                Some("SELU0466"),
+                format!("cannot read selu.saved.toml: {e}"),
+                Some("selu.saved.toml"),
+                None,
+                |m| format!("SELU0466: {m}"),
+            ));
         }
     };
     let mut snapshots = std::collections::BTreeMap::<std::path::PathBuf, Vec<&Manifest>>::new();
     for (target_str, manifest) in target_strings.iter().zip(&selected) {
-        let spec = TargetSpec::parse(target_str).map_err(|d| fail(&d, ""))?;
+        let target_id = manifest.target_string();
+        let spec = TargetSpec::parse(target_str)
+            .map_err(|d| sink.fail_diagnostic(&d, "", Some(&target_id)))?;
 
-        if !quiet {
+        if !quiet && !sink.json {
             println!("target {spec} -> {}", manifest.build);
         }
 
@@ -401,8 +722,13 @@ fn build_impl(
             .join(out_dir.file_name().unwrap_or_default());
         for dir in [&out_dir, &map_dir].into_iter().filter(|_| !check_only) {
             std::fs::create_dir_all(dir).map_err(|e| {
-                eprintln!("selu: cannot create {}: {e}", dir.display());
-                ExitCode::FAILURE
+                sink.error(
+                    None,
+                    format!("cannot create {}: {e}", dir.display()),
+                    None,
+                    Some(&target_id),
+                    |m| format!("selu: {m}"),
+                )
             })?;
         }
 
@@ -460,7 +786,7 @@ fn build_impl(
                         })
                     })
                     .unwrap_or(module);
-                eprint!("{}", d.render(&source.source));
+                sink.diagnostic(d, &source.source, Some(&target_id));
             }
             if checked.has_errors() {
                 return Err(ExitCode::FAILURE);
@@ -470,11 +796,16 @@ fn build_impl(
                 if let Some((other, _)) = &selu_api
                     && other != &module.key
                 {
-                    eprintln!(
-                        "error[SELU0714]: an addon publishes one `export addon {{ ... }}` list, but {} and {} both have one",
-                        other, module.key
-                    );
-                    return Err(ExitCode::FAILURE);
+                    return Err(sink.error(
+                        Some("SELU0714"),
+                        format!(
+                            "an addon publishes one `export addon {{ ... }}` list, but {} and {} both have one",
+                            other, module.key
+                        ),
+                        Some(&format!("{}.selu", module.key)),
+                        Some(&target_id),
+                        |m| format!("error[SELU0714]: {m}"),
+                    ));
                 }
                 selu_api = Some((module.key.clone(), api.clone()));
             }
@@ -520,7 +851,14 @@ fn build_impl(
                 started.elapsed().as_secs_f64()
             );
         }
-        validate_saved(&old_saved, &saved_shapes, &sources, &project.name)?;
+        validate_saved(
+            &old_saved,
+            &saved_shapes,
+            &sources,
+            &project.name,
+            Some(&target_id),
+            sink,
+        )?;
         if check_only {
             continue;
         }
@@ -556,7 +894,7 @@ fn build_impl(
                     })
                     .map(|(m, _)| m.source.as_str())
                     .unwrap_or("");
-                return Err(fail(&d, source));
+                return Err(sink.fail_diagnostic(&d, source, Some(&target_id)));
             }
             if !binding_names.insert(&b.name) {
                 let d = Diagnostic::error(
@@ -575,7 +913,7 @@ fn build_impl(
                     })
                     .map(|(m, _)| m.source.as_str())
                     .unwrap_or("");
-                return Err(fail(&d, source));
+                return Err(sink.fail_diagnostic(&d, source, Some(&target_id)));
             }
         }
         if !keybindings.is_empty() {
@@ -584,11 +922,24 @@ fn build_impl(
                 selu_lower::bindings::xml(&keybindings),
             )
             .map_err(|e| {
-                eprintln!("selu: cannot write Bindings.xml: {e}");
-                ExitCode::FAILURE
+                sink.error(
+                    None,
+                    format!("cannot write Bindings.xml: {e}"),
+                    None,
+                    Some(&target_id),
+                    |m| format!("selu: {m}"),
+                )
             })?;
         } else if out_dir.join("Bindings.xml").exists() {
-            std::fs::remove_file(out_dir.join("Bindings.xml")).map_err(|_| ExitCode::FAILURE)?;
+            std::fs::remove_file(out_dir.join("Bindings.xml")).map_err(|e| {
+                sink.error(
+                    None,
+                    format!("cannot remove stale Bindings.xml: {e}"),
+                    None,
+                    Some(&target_id),
+                    |m| format!("selu: {m}"),
+                )
+            })?;
         }
         let mut lowered_files: Vec<_> = compiled.iter().map(|(_, l)| l.clone()).collect();
         if let Some(mut runtime) = selu_lower::runtime::share(&mut lowered_files) {
@@ -605,8 +956,13 @@ fn build_impl(
                 "Selu.lua"
             };
             std::fs::write(out_dir.join(runtime_name), runtime).map_err(|e| {
-                eprintln!("selu: cannot write runtime: {e}");
-                ExitCode::FAILURE
+                sink.error(
+                    None,
+                    format!("cannot write runtime: {e}"),
+                    None,
+                    Some(&target_id),
+                    |m| format!("selu: {m}"),
+                )
             })?;
             lua_files.push(runtime_name.to_string());
         }
@@ -622,8 +978,9 @@ fn build_impl(
             let map = map_dir.join(&map_name);
             for path in [&output, &map] {
                 std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
-                    eprintln!("selu: {e}");
-                    ExitCode::FAILURE
+                    sink.error(None, e.to_string(), None, Some(&target_id), |m| {
+                        format!("selu: {m}")
+                    })
                 })?;
             }
             let source_map = lowered.source_map(
@@ -644,12 +1001,14 @@ fn build_impl(
                 },
             )
             .map_err(|e| {
-                eprintln!("selu: {e}");
-                ExitCode::FAILURE
+                sink.error(None, e.to_string(), None, Some(&target_id), |m| {
+                    format!("selu: {m}")
+                })
             })?;
             std::fs::write(map, source_map.to_json()).map_err(|e| {
-                eprintln!("selu: {e}");
-                ExitCode::FAILURE
+                sink.error(None, e.to_string(), None, Some(&target_id), |m| {
+                    format!("selu: {m}")
+                })
             })?;
             map_files.insert(map_name.to_ascii_lowercase());
             lua_files.push(lua_name);
@@ -657,12 +1016,22 @@ fn build_impl(
         let keep_lua: std::collections::BTreeSet<String> =
             lua_files.iter().map(|f| f.to_ascii_lowercase()).collect();
         prune_stale_files(&out_dir, "lua", &keep_lua).map_err(|e| {
-            eprintln!("selu: cannot prune stale build files: {e}");
-            ExitCode::FAILURE
+            sink.error(
+                None,
+                format!("cannot prune stale build files: {e}"),
+                None,
+                Some(&target_id),
+                |m| format!("selu: {m}"),
+            )
         })?;
         prune_stale_files(&map_dir, "map", &map_files).map_err(|e| {
-            eprintln!("selu: cannot prune stale map files: {e}");
-            ExitCode::FAILURE
+            sink.error(
+                None,
+                format!("cannot prune stale map files: {e}"),
+                None,
+                Some(&target_id),
+                |m| format!("selu: {m}"),
+            )
         })?;
         let mut toc = apply_metadata(
             if shared {
@@ -696,8 +1065,13 @@ fn build_impl(
             );
         }
         std::fs::write(out_dir.join(format!("{}.toc", project.name)), toc).map_err(|e| {
-            eprintln!("selu: cannot write .toc: {e}");
-            ExitCode::FAILURE
+            sink.error(
+                None,
+                format!("cannot write .toc: {e}"),
+                None,
+                Some(&target_id),
+                |m| format!("selu: {m}"),
+            )
         })?;
         // The published API, for other Selu addons' `[addons]` (types only;
         // nothing of this addon's code).
@@ -715,8 +1089,13 @@ addon \"{name}\" fingerprint \"{fp}\" {{
                 body = api.body,
             );
             std::fs::write(dist.join(format!("{}.selu-api", project.name)), text).map_err(|e| {
-                eprintln!("selu: cannot write .selu-api: {e}");
-                ExitCode::FAILURE
+                sink.error(
+                    None,
+                    format!("cannot write .selu-api: {e}"),
+                    None,
+                    Some(&target_id),
+                    |m| format!("selu: {m}"),
+                )
             })?;
         }
         copy_assets(
@@ -726,12 +1105,18 @@ addon \"{name}\" fingerprint \"{fp}\" {{
             &assets,
             &referenced,
             &lua_files,
+            Some(&target_id),
+            sink,
         )?;
         snapshots
             .entry(map_dir.join("manifest.selum"))
             .or_default()
             .push(manifest);
-        if !quiet {
+        sink.outputs.push(BuildOutput {
+            target: target_id,
+            dir: out_dir.to_string_lossy().replace('\\', "/"),
+        });
+        if !quiet && !sink.json {
             println!("built {} -> {}", project.name, out_dir.display());
         }
     }
@@ -752,8 +1137,13 @@ addon \"{name}\" fingerprint \"{fp}\" {{
         }
         .expect("checked manifests serialize");
         std::fs::write(path, bytes).map_err(|e| {
-            eprintln!("selu: cannot write checked snapshots: {e}");
-            ExitCode::FAILURE
+            sink.error(
+                None,
+                format!("cannot write checked snapshots: {e}"),
+                None,
+                None,
+                |m| format!("selu: {m}"),
+            )
         })?;
     }
     // Only projects with saved data get the file; one that already has it keeps
@@ -767,15 +1157,24 @@ addon \"{name}\" fingerprint \"{fp}\" {{
     })
     .expect("saved schema serializes");
     std::fs::write(&saved_path, text).map_err(|e| {
-        eprintln!("SELU0466: cannot write saved shapes: {e}");
-        ExitCode::FAILURE
+        sink.error(
+            Some("SELU0466"),
+            format!("cannot write saved shapes: {e}"),
+            Some("selu.saved.toml"),
+            None,
+            |m| format!("SELU0466: {m}"),
+        )
     })?;
     Ok(())
 }
 
 /// A package used on a product outside its `products` list (SELU0408),
 /// reported at the first import of that package.
-fn check_package_products(sources: &[ModuleSource], selected: &[Manifest]) -> Result<(), ExitCode> {
+fn check_package_products(
+    sources: &[ModuleSource],
+    selected: &[Manifest],
+    sink: &mut Sink,
+) -> Result<(), ExitCode> {
     let packages = crate::packages::packages();
     for module in sources {
         let Some(name) = crate::packages::package_of(&module.key) else {
@@ -789,6 +1188,7 @@ fn check_package_products(sources: &[ModuleSource], selected: &[Manifest]) -> Re
             if package.products.iter().any(|p| p == product) {
                 continue;
             }
+            let target_id = manifest.target_string();
             let entry = format!("{}{name}", crate::packages::PREFIX);
             let site = sources.iter().find_map(|m| {
                 m.program.stmts.iter().find_map(|s| match &s.kind {
@@ -804,8 +1204,10 @@ fn check_package_products(sources: &[ModuleSource], selected: &[Manifest]) -> Re
             )
             .with_help(format!("it supports: {}", package.products.join(", ")));
             return Err(match site {
-                Some((m, span)) => fail(&d.with_span(span), &m.source),
-                None => fail(&d, ""),
+                Some((m, span)) => {
+                    sink.fail_diagnostic(&d.with_span(span), &m.source, Some(&target_id))
+                }
+                None => sink.fail_diagnostic(&d, "", Some(&target_id)),
             });
         }
     }
@@ -845,6 +1247,7 @@ fn asset_roots(lua: &str, addon: &str, out: &mut std::collections::BTreeSet<Stri
 /// Copy the addon's media into the built addon: the folders its code
 /// references (when the project has them) and `[build] assets`. A file is
 /// copied again only when its size or time changed.
+#[allow(clippy::too_many_arguments)]
 fn copy_assets(
     project_dir: &Path,
     out_dir: &Path,
@@ -852,6 +1255,8 @@ fn copy_assets(
     explicit: &[String],
     referenced: &std::collections::BTreeSet<String>,
     lua_files: &[String],
+    target: Option<&str>,
+    sink: &mut Sink,
 ) -> Result<(), ExitCode> {
     let generated = |name: &str| {
         name.eq_ignore_ascii_case(&format!("{addon}.toc"))
@@ -866,11 +1271,16 @@ fn copy_assets(
     for entry in explicit {
         let path = project_dir.join(entry);
         if !path.exists() {
-            eprintln!(
-                "error[SELU0505]: [build] assets names {entry}, but {} does not exist",
-                path.display()
-            );
-            return Err(ExitCode::FAILURE);
+            return Err(sink.error(
+                Some("SELU0505"),
+                format!(
+                    "[build] assets names {entry}, but {} does not exist",
+                    path.display()
+                ),
+                Some("selu.toml"),
+                target,
+                |m| format!("error[SELU0505]: {m}"),
+            ));
         }
         sources.push(path);
     }
@@ -899,9 +1309,14 @@ fn copy_assets(
             Some(name) if !matches!(name.as_str(), "src" | "dist" | "selu.toml" | "selu.lock") => {
                 sources.push(project_dir.join(name));
             }
-            _ => eprintln!(
-                "warning[SELU0504]: the code uses Interface\\AddOns\\{addon}\\{root}\\..., \
-                 but the project has no `{root}`; add it to the project folder or to [build] assets"
+            _ => sink.warning(
+                Some("SELU0504"),
+                format!(
+                    "the code uses Interface\\AddOns\\{addon}\\{root}\\..., \
+                     but the project has no `{root}`; add it to the project folder or to [build] assets"
+                ),
+                target,
+                |m| format!("warning[SELU0504]: {m}"),
             ),
         }
     }
@@ -910,14 +1325,22 @@ fn copy_assets(
             continue;
         };
         if generated(name) {
-            eprintln!(
-                "error[SELU0505]: asset `{name}` has the name of a file the build writes; rename it"
-            );
-            return Err(ExitCode::FAILURE);
+            return Err(sink.error(
+                Some("SELU0505"),
+                format!("asset `{name}` has the name of a file the build writes; rename it"),
+                Some("selu.toml"),
+                target,
+                |m| format!("error[SELU0505]: {m}"),
+            ));
         }
         copy_tree(&source, &out_dir.join(name)).map_err(|e| {
-            eprintln!("selu: cannot copy {}: {e}", source.display());
-            ExitCode::FAILURE
+            sink.error(
+                None,
+                format!("cannot copy {}: {e}", source.display()),
+                None,
+                target,
+                |m| format!("selu: {m}"),
+            )
         })?;
     }
     Ok(())
@@ -1207,7 +1630,11 @@ pub fn resolve_import(key: &str, from: &str) -> Result<String, Diagnostic> {
 }
 
 /// Packages are libraries: the addon owns its saved data and globals.
-fn package_rules(program: &selu_syntax::Program, source: &str) -> Result<(), ExitCode> {
+fn package_rules(
+    program: &selu_syntax::Program,
+    source: &str,
+    sink: &mut Sink,
+) -> Result<(), ExitCode> {
     for statement in &program.stmts {
         let inner = match &statement.kind {
             selu_syntax::StmtKind::Export(inner) => inner.as_ref(),
@@ -1218,13 +1645,14 @@ fn package_rules(program: &selu_syntax::Program, source: &str) -> Result<(), Exi
             selu_syntax::StmtKind::Global { .. } => "globals",
             _ => continue,
         };
-        return Err(fail(
+        return Err(sink.fail_diagnostic(
             &Diagnostic::error("SELU0409", format!("a package cannot declare {what}"))
                 .with_span(statement.span.clone())
                 .with_help(
                     "the addon that imports the package owns its saved data and globals; take the value from the caller",
                 ),
             source,
+            None,
         ));
     }
     Ok(())
@@ -1234,28 +1662,43 @@ pub fn project_sources(src: &Path) -> Result<Vec<ModuleSource>, ExitCode> {
     project_sources_roots(src, &[])
 }
 pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleSource>, ExitCode> {
+    let mut sink = Sink::human();
+    project_sources_roots_with_sink(src, roots, &mut sink)
+}
+fn project_sources_roots_with_sink(
+    src: &Path,
+    roots: &[String],
+    sink: &mut Sink,
+) -> Result<Vec<ModuleSource>, ExitCode> {
     use std::collections::{BTreeMap, BTreeSet};
     fn visit(
         key: &str,
         src: &Path,
         modules: &mut BTreeMap<String, ModuleSource>,
         stack: &mut Vec<String>,
+        sink: &mut Sink,
     ) -> Result<(), ExitCode> {
         if modules.contains_key(key) {
             return Ok(());
         }
         let source = read_module(src, key).map_err(|message| {
-            eprintln!("SELU0400: {message}");
-            ExitCode::FAILURE
+            sink.error(
+                Some("SELU0400"),
+                message,
+                Some(&format!("{key}.selu")),
+                None,
+                |m| format!("SELU0400: {m}"),
+            )
         })?;
         let file_name = if let Some(rel) = key.strip_prefix(crate::packages::TEST_PREFIX) {
             format!("tests/{rel}.selu")
         } else {
             format!("{key}.selu")
         };
-        let program = selu_syntax::parse(&file_name, &source).map_err(|d| fail(&d, &source))?;
+        let program = selu_syntax::parse(&file_name, &source)
+            .map_err(|d| sink.fail_diagnostic(&d, &source, None))?;
         if crate::packages::is_package_key(key) {
-            package_rules(&program, &source)?;
+            package_rules(&program, &source, sink)?;
         }
         stack.push(key.into());
         let mut dependencies = BTreeMap::new();
@@ -1268,24 +1711,31 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
             } = &s.kind
             {
                 if default.is_some() {
-                    return Err(fail(
+                    return Err(sink.fail_diagnostic(
                         &Diagnostic::error("SELU0390", "asset imports are not supported yet")
                             .with_span(from_span.clone()),
                         &source,
+                        None,
                     ));
                 }
                 if let Some(diagnostic) = selu_check::reserved_module_path(from, from_span) {
-                    return Err(fail(&diagnostic, &source));
+                    return Err(sink.fail_diagnostic(&diagnostic, &source, None));
                 }
                 let dep = match resolve_import(key, from) {
                     Ok(dep) => dep,
-                    Err(d) => return Err(fail(&d.with_span(from_span.clone()), &source)),
+                    Err(d) => {
+                        return Err(sink.fail_diagnostic(
+                            &d.with_span(from_span.clone()),
+                            &source,
+                            None,
+                        ));
+                    }
                 };
                 if crate::packages::is_addon_key(&dep) {
                     // Read (and reported when missing) when it is visited.
                 } else if crate::packages::is_package_key(&dep) {
                     if crate::packages::source(&dep).is_none() {
-                        return Err(fail(
+                        return Err(sink.fail_diagnostic(
                             &Diagnostic::error(
                                 "SELU0400",
                                 format!("module `{from}` does not exist"),
@@ -1293,6 +1743,7 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                             .with_span(from_span.clone())
                             .with_help("check the relative module path"),
                             &source,
+                            None,
                         ));
                     }
                 } else if let Some(rel) = dep.strip_prefix(crate::packages::TEST_PREFIX) {
@@ -1300,7 +1751,7 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                     if let Some(actual) = actual_module_key(&tests_dir, rel)
                         && actual != rel
                     {
-                        return Err(fail(
+                        return Err(sink.fail_diagnostic(
                             &Diagnostic::error(
                                 "SELU0405",
                                 format!(
@@ -1310,10 +1761,11 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                             .with_span(from_span.clone())
                             .with_fix(format!("match the path case to `tests/{actual}.selu`")),
                             &source,
+                            None,
                         ));
                     }
                     if !tests_dir.join(format!("{rel}.selu")).is_file() {
-                        return Err(fail(
+                        return Err(sink.fail_diagnostic(
                             &Diagnostic::error(
                                 "SELU0400",
                                 format!("module `{from}` does not exist"),
@@ -1321,12 +1773,13 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                             .with_span(from_span.clone())
                             .with_help("check the relative module path"),
                             &source,
+                            None,
                         ));
                     }
                 } else if let Some(actual) = actual_module_key(src, &dep)
                     && actual != dep
                 {
-                    return Err(fail(
+                    return Err(sink.fail_diagnostic(
                         &Diagnostic::error(
                             "SELU0405",
                             format!(
@@ -1336,6 +1789,7 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                         .with_span(from_span.clone())
                         .with_fix(format!("match the path case to `{actual}.selu`")),
                         &source,
+                        None,
                     ));
                 }
                 if !crate::packages::is_package_key(&dep)
@@ -1343,45 +1797,44 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                     && !crate::packages::is_test_key(&dep)
                     && !src.join(format!("{dep}.selu")).is_file()
                 {
-                    return Err(fail(
+                    return Err(sink.fail_diagnostic(
                         &Diagnostic::error("SELU0400", format!("module `{from}` does not exist"))
                             .with_span(from_span.clone())
                             .with_help("check the relative module path"),
                         &source,
+                        None,
                     ));
                 }
                 if let Some(at) = stack.iter().position(|n| n == &dep) {
                     let mut cycle = stack[at..].to_vec();
                     cycle.push(dep.clone());
                     let message = format!("import cycle: {}", cycle.join(" -> "));
-                    eprint!(
-                        "{}",
-                        Diagnostic::error("SELU0403", &message)
-                            .with_span(from_span.clone())
-                            .render(&source)
+                    sink.diagnostic(
+                        &Diagnostic::error("SELU0403", &message).with_span(from_span.clone()),
+                        &source,
+                        None,
                     );
                     for pair in cycle.windows(2).take(cycle.len() - 2) {
                         let text = read_module(src, &pair[0]).map_err(|_| ExitCode::FAILURE)?;
                         let p = selu_syntax::parse(&format!("{}.selu", pair[0]), &text)
-                            .map_err(|d| fail(&d, &text))?;
+                            .map_err(|d| sink.fail_diagnostic(&d, &text, None))?;
                         for s in p.stmts {
                             if let selu_syntax::StmtKind::Import {
                                 from, from_span, ..
                             } = s.kind
                                 && resolve_import(&pair[0], &from).ok().as_ref() == Some(&pair[1])
                             {
-                                eprint!(
-                                    "{}",
-                                    Diagnostic::error("SELU0403", &message)
-                                        .with_span(from_span)
-                                        .render(&text)
+                                sink.diagnostic(
+                                    &Diagnostic::error("SELU0403", &message).with_span(from_span),
+                                    &text,
+                                    None,
                                 );
                             }
                         }
                     }
                     return Err(ExitCode::FAILURE);
                 }
-                visit(&dep, src, modules, stack)?;
+                visit(&dep, src, modules, stack, sink)?;
                 dependencies.insert(from.clone(), dep);
             }
         }
@@ -1398,21 +1851,22 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
         Ok(())
     }
     let mut modules = BTreeMap::new();
-    visit("main", src, &mut modules, &mut Vec::new())?;
+    visit("main", src, &mut modules, &mut Vec::new(), sink)?;
     for root in roots {
-        visit(root, src, &mut modules, &mut Vec::new())?;
+        visit(root, src, &mut modules, &mut Vec::new(), sink)?;
     }
     fn scan(
         dir: &Path,
         src: &Path,
         modules: &BTreeMap<String, ModuleSource>,
+        sink: &mut Sink,
     ) -> std::io::Result<()> {
         let mut entries = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
         entries.sort_by_key(|e| e.path());
         for entry in entries {
             let path = entry.path();
             if entry.file_type()?.is_dir() {
-                scan(&path, src, modules)?;
+                scan(&path, src, modules, sink)?;
             } else if path.extension().is_some_and(|e| e == "selu") {
                 let key = path
                     .strip_prefix(src)
@@ -1421,28 +1875,26 @@ pub fn project_sources_roots(src: &Path, roots: &[String]) -> Result<Vec<ModuleS
                     .to_string_lossy()
                     .replace('\\', "/");
                 if !modules.contains_key(&key) {
-                    eprintln!(
-                        "{}",
-                        Diagnostic::warning(
+                    sink.diagnostic_ln(
+                        &Diagnostic::warning(
                             "SELU0404",
-                            format!("src/{key}.selu is not reachable from src/main.selu")
+                            format!("src/{key}.selu is not reachable from src/main.selu"),
                         )
                         .with_span(selu_diagnostics::Span {
                             file: format!("{key}.selu"),
                             start: 0,
-                            end: 0
-                        })
-                        .render("")
+                            end: 0,
+                        }),
+                        "",
+                        None,
                     );
                 }
             }
         }
         Ok(())
     }
-    scan(src, src, &modules).map_err(|e| {
-        eprintln!("selu: {e}");
-        ExitCode::FAILURE
-    })?;
+    scan(src, src, &modules, sink)
+        .map_err(|e| sink.error(None, e.to_string(), None, None, |m| format!("selu: {m}")))?;
     let mut done = BTreeSet::new();
     let mut ordered = Vec::new();
     while !modules.is_empty() {
@@ -1637,6 +2089,8 @@ fn validate_saved(
     new: &std::collections::BTreeMap<String, SavedShape>,
     modules: &[ModuleSource],
     addon: &str,
+    target: Option<&str>,
+    sink: &mut Sink,
 ) -> Result<(), ExitCode> {
     let mut migrations: std::collections::BTreeMap<String, Vec<(u32, u32)>> =
         std::collections::BTreeMap::new();
@@ -1687,16 +2141,21 @@ fn validate_saved(
                 ),
                 modules,
                 addon,
+                target,
+                sink,
             );
             return Err(ExitCode::FAILURE);
         }
     }
     for (key, before) in &old.saved {
         let Some(after) = new.get(key) else {
-            eprintln!(
-                "SELU0467: saved declaration {key} was removed; preserve it and migrate its data"
-            );
-            return Err(ExitCode::FAILURE);
+            return Err(sink.error(
+                Some("SELU0467"),
+                format!("saved declaration {key} was removed; preserve it and migrate its data"),
+                Some("selu.saved.toml"),
+                target,
+                |m| format!("SELU0467: {m}"),
+            ));
         };
         if before.version_key != after.version_key
             || before.legacy != after.legacy
@@ -1711,19 +2170,18 @@ fn validate_saved(
                 "saved adoption contract or historical schema changed".into(),
                 modules,
                 addon,
+                target,
+                sink,
             );
             return Err(ExitCode::FAILURE);
         }
         let breaking = before.per_character != after.per_character
-            || before
-                .fields
-                .iter()
-                .any(|(k, v)| {
-                    after
-                        .fields
-                        .get(k)
-                        .is_none_or(|a| !crate::saved_compat::widens(v, a))
-                });
+            || before.fields.iter().any(|(k, v)| {
+                after
+                    .fields
+                    .get(k)
+                    .is_none_or(|a| !crate::saved_compat::widens(v, a))
+            });
 
         if before.per_character != after.per_character
             || after.version < before.version
@@ -1741,6 +2199,8 @@ fn validate_saved(
                 ),
                 modules,
                 addon,
+                target,
+                sink,
             );
             return Err(ExitCode::FAILURE);
         }
@@ -1748,7 +2208,15 @@ fn validate_saved(
     Ok(())
 }
 
-fn saved_diagnostic(key: &str, code: &str, message: String, modules: &[ModuleSource], addon: &str) {
+fn saved_diagnostic(
+    key: &str,
+    code: &str,
+    message: String,
+    modules: &[ModuleSource],
+    addon: &str,
+    target: Option<&str>,
+    sink: &mut Sink,
+) {
     for module in modules {
         for stmt in &module.program.stmts {
             let stmt = saved_inner(stmt);
@@ -1760,20 +2228,21 @@ fn saved_diagnostic(key: &str, code: &str, message: String, modules: &[ModuleSou
             } = &stmt.kind
                 && selu_lower::saved::declaration_global(addon, name, *adopted) == key
             {
-                eprint!(
-                    "{}",
-                    Diagnostic::error(code, message.replace("<name>", name))
-                        .with_span(name_span.clone())
-                        .with_help("preserve historical migrations and commit selu.saved.toml")
-                        .render(&module.source)
-                );
+                let d = Diagnostic::error(code, message.replace("<name>", name))
+                    .with_span(name_span.clone())
+                    .with_help("preserve historical migrations and commit selu.saved.toml");
+                sink.diagnostic(&d, &module.source, target);
                 return;
             }
         }
     }
 }
 
-fn validate_saved_names(modules: &[ModuleSource], addon: &str) -> Result<(), ExitCode> {
+fn validate_saved_names(
+    modules: &[ModuleSource],
+    addon: &str,
+    sink: &mut Sink,
+) -> Result<(), ExitCode> {
     let mut names = std::collections::BTreeMap::new();
     let mut globals = std::collections::BTreeMap::new();
     for module in modules {
@@ -1790,20 +2259,17 @@ fn validate_saved_names(modules: &[ModuleSource], addon: &str) -> Result<(), Exi
                     names.get(name).or_else(|| globals.get(&global)).copied();
                 if let Some((prior, span)) = previous {
                     for (source, span) in [(prior, span), (module, name_span)] {
-                        eprint!(
-                            "{}",
-                            Diagnostic::error(
-                                "SELU0472",
-                                format!(
-                                    "saved name or global `{name}` is declared twice in this addon"
-                                )
-                            )
-                            .with_span(span.clone())
-                            .with_help(
-                                "choose distinct saved names and global names across all modules"
-                            )
-                            .render(&source.source)
+                        let d = Diagnostic::error(
+                            "SELU0472",
+                            format!(
+                                "saved name or global `{name}` is declared twice in this addon"
+                            ),
+                        )
+                        .with_span(span.clone())
+                        .with_help(
+                            "choose distinct saved names and global names across all modules",
                         );
+                        sink.diagnostic(&d, &source.source, None);
                     }
                     return Err(ExitCode::FAILURE);
                 }
@@ -1823,10 +2289,13 @@ fn validate_saved_names(modules: &[ModuleSource], addon: &str) -> Result<(), Exi
                     .insert(legacy.clone(), (module, name_span))
                     .is_some()
             {
-                eprintln!(
-                    "SELU0900: legacy saved global {legacy} collides with another declaration"
-                );
-                return Err(ExitCode::FAILURE);
+                return Err(sink.error(
+                    Some("SELU0900"),
+                    format!("legacy saved global {legacy} collides with another declaration"),
+                    Some(&format!("{}.selu", module.key)),
+                    None,
+                    |m| format!("SELU0900: {m}"),
+                ));
             }
         }
     }
