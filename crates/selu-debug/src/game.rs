@@ -593,8 +593,10 @@ mod tests {
 
     #[test]
     fn decryption_is_explicitly_opt_in() {
-        let mut settings = Settings::default();
-        settings.client_key_file = Some("self-written-nonexistent-fixture.keys".into());
+        let mut settings = Settings {
+            client_key_file: Some("self-written-nonexistent-fixture.keys".into()),
+            ..Default::default()
+        };
         assert!(settings.active_key_file().is_none());
         settings.decrypt_client_files = true;
         assert_eq!(settings.active_key_file(), settings.client_key_file);

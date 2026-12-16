@@ -552,6 +552,27 @@ pub(crate) fn layout_with_resources(
     out
 }
 
+/// Rasterize one glyph at `size`. Shared by `rasterize` and `FontBook`'s mask cache.
+pub(crate) fn rasterize_glyph(face: &FontArc, size: f64, id: u16) -> Option<GlyphMask> {
+    let glyph = GlyphId(id).with_scale(pixel_scale(face, size));
+    let outline = face.outline_glyph(glyph)?;
+    let bounds = outline.px_bounds();
+    let (w, h) = (bounds.width() as usize, bounds.height() as usize);
+    if w == 0 || h == 0 || w.saturating_mul(h) > 1024 * 1024 {
+        return None;
+    }
+    let mut alpha = vec![0; w * h];
+    outline.draw(|x, y, v| alpha[y as usize * w + x as usize] = (v * 255.0).round() as u8);
+    Some(GlyphMask {
+        id,
+        left: bounds.min.x,
+        top: bounds.min.y,
+        width: w,
+        height: h,
+        alpha,
+    })
+}
+
 /// Rasterize each distinct glyph once. Studio consumes these exact masks and
 /// baseline positions, rather than invoking a second text shaping engine.
 pub fn rasterize(face: &FontArc, size: f64, layout: &mut TextLayout) {
@@ -569,23 +590,8 @@ pub fn rasterize(face: &FontArc, size: f64, layout: &mut TextLayout) {
     ids.sort_unstable();
     ids.dedup();
     for id in ids {
-        let glyph = GlyphId(id).with_scale(pixel_scale(face, size));
-        if let Some(outline) = face.outline_glyph(glyph) {
-            let bounds = outline.px_bounds();
-            let (w, h) = (bounds.width() as usize, bounds.height() as usize);
-            if w == 0 || h == 0 || w.saturating_mul(h) > 1024 * 1024 {
-                continue;
-            }
-            let mut alpha = vec![0; w * h];
-            outline.draw(|x, y, v| alpha[y as usize * w + x as usize] = (v * 255.0).round() as u8);
-            layout.masks.push(GlyphMask {
-                id,
-                left: bounds.min.x,
-                top: bounds.min.y,
-                width: w,
-                height: h,
-                alpha,
-            });
+        if let Some(mask) = rasterize_glyph(face, size, id) {
+            layout.masks.push(mask);
         }
     }
 }

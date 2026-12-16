@@ -10,6 +10,218 @@ pub struct LuaTableModel {
     /// UIParent's size.
     pub ui_size: (f64, f64),
 }
+fn studio_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let on = std::env::var_os("SELU_STUDIO_PROFILE").is_some();
+        if on {
+            eprintln!("SELU_STUDIO_PROFILE active (selu-sim snapshot)");
+        }
+        on
+    })
+}
+
+impl LuaTableModel {
+    pub fn snapshot_visible_regions(
+        &self,
+        lua: &Lua,
+        ctx: &Ctx,
+    ) -> mlua::Result<Vec<RegionSnapshot>> {
+        self.snapshot_regions_filtered(lua, ctx, true)
+    }
+
+    fn snapshot_regions_filtered(
+        &self,
+        lua: &Lua,
+        ctx: &Ctx,
+        visible_only: bool,
+    ) -> mlua::Result<Vec<RegionSnapshot>> {
+        let profile = studio_profile_enabled();
+        let t_total = profile.then(std::time::Instant::now);
+        self.resolve_layout(lua, ctx)?;
+        let d_layout = t_total.map(|t| t.elapsed());
+        let a = arena::store(lua);
+        let a = a.borrow();
+        let mut d_scripts = std::time::Duration::ZERO;
+        let mut d_text_layout = std::time::Duration::ZERO;
+        let mut d_text_raster = std::time::Duration::ZERO;
+        let mut regions_visible = 0usize;
+        let mut text_total = 0usize;
+        let mut text_visible = 0usize;
+        let mut masks_total = 0usize;
+        let mut mask_bytes = 0usize;
+
+        let indices: Vec<usize> = if visible_only {
+            let mut include = vec![false; a.regions.len()];
+            if !include.is_empty() {
+                include[0] = true;
+            }
+            for (i, r) in a.regions.iter().enumerate() {
+                if r.visible {
+                    include[i] = true;
+                    for &mask_id in &r.visual.masks {
+                        if let Some(slot) = include.get_mut(mask_id) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+            include
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, keep)| keep.then_some(i))
+                .collect()
+        } else {
+            (0..a.regions.len()).collect()
+        };
+
+        let mut regions = Vec::with_capacity(indices.len());
+        for i in indices {
+            let r = &a.regions[i];
+            if r.visible {
+                regions_visible += 1;
+            }
+            let t_s = profile.then(std::time::Instant::now);
+            let mut scripts = r
+                .table
+                .raw_get::<mlua::Table>("__scripts")?
+                .pairs::<String, mlua::Value>()
+                .map(|p| p.map(|p| p.0))
+                .collect::<mlua::Result<Vec<_>>>()?;
+            scripts.sort();
+            if let Some(t) = t_s {
+                d_scripts += t.elapsed();
+            }
+            let display = r.display_text();
+            let text_layout = display.map(|text| {
+                text_total += 1;
+                if r.visible {
+                    text_visible += 1;
+                }
+                let t_l = profile.then(std::time::Instant::now);
+                let style = r.text_style();
+                let mut shaped = a.fonts.layout(
+                    text,
+                    &style,
+                    r.rect.map(|q| {
+                        (q.width / r.effective_scale
+                            - r.visual.text_insets[0]
+                            - r.visual.text_insets[1])
+                            .max(0.0)
+                    }),
+                    r.rect.filter(|_| r.kind != "EditBox").map(|q| {
+                        (q.height / r.effective_scale
+                            - r.visual.text_insets[2]
+                            - r.visual.text_insets[3])
+                            .max(0.0)
+                    }),
+                );
+                if let Some(t) = t_l {
+                    d_text_layout += t.elapsed();
+                }
+                let t_r = profile.then(std::time::Instant::now);
+                a.fonts
+                    .rasterize_cached(&style.font, style.size, &mut shaped);
+                if let Some(t) = t_r {
+                    d_text_raster += t.elapsed();
+                }
+                masks_total += shaped.masks.len();
+                mask_bytes += shaped.masks.iter().map(|m| m.alpha.len()).sum::<usize>();
+                shaped
+            });
+            regions.push(RegionSnapshot {
+                id: RegionId {
+                    index: i as u32,
+                    generation: self.generation,
+                },
+                parent: r.parent.map(|p| RegionId {
+                    index: p as u32,
+                    generation: self.generation,
+                }),
+                widget: r.kind.clone(),
+                name: r.name.clone(),
+                rect: r.rect.map(|mut q| {
+                    let (x, y) = arena::animation_offset(&a, i);
+                    q.left += x;
+                    q.bottom += y;
+                    q
+                }),
+                size: Some((r.width, r.height)),
+                shown: r.shown,
+                visible: r.visible,
+                strata: Some(r.strata),
+                level: Some(r.level),
+                layer: Some(r.layer),
+                alpha: r.effective_alpha,
+                visual: crate::core::VisualStyle {
+                    uv: if let Some(b) = r.atlas_uv {
+                        let u = r.visual.uv;
+                        [
+                            b[0] + u[0] * (b[1] - b[0]),
+                            b[0] + u[1] * (b[1] - b[0]),
+                            b[2] + u[2] * (b[3] - b[2]),
+                            b[2] + u[3] * (b[3] - b[2]),
+                        ]
+                    } else {
+                        r.visual.uv
+                    },
+                    edit_range: (r.kind == "EditBox").then_some(r.selection),
+                    edit_caret: if a.focus == Some(i) && r.kind == "EditBox" {
+                        edit_rects(&a, r, r.cursor_position, r.cursor_position)
+                            .into_iter()
+                            .next()
+                    } else {
+                        None
+                    },
+                    edit_selection: if r.kind == "EditBox" && r.selection.0 != r.selection.1 {
+                        edit_rects(&a, r, r.selection.0, r.selection.1)
+                    } else {
+                        vec![]
+                    },
+                    font: r.font_path.clone(),
+                    size: r.font_size * r.effective_scale,
+                    flags: r.font_flags.clone(),
+                    text_scroll: if r.kind == "EditBox" {
+                        r.scroll
+                    } else {
+                        (0.0, 0.0)
+                    },
+                    ..r.visual.clone()
+                },
+                clip: arena::clip(&a, i),
+                texture: r.texture.clone(),
+                text: display.map(str::to_owned),
+                text_layout,
+                scripts,
+                created_at: r.created_at.clone(),
+            });
+        }
+        if let Some(t_total) = t_total {
+            let total = t_total.elapsed();
+            let layout = d_layout.unwrap_or_default();
+            let other = total.saturating_sub(layout + d_scripts + d_text_layout + d_text_raster);
+            eprintln!(
+                "STUDIO_PROFILE snapshot mode={} total={:.2}ms layout={:.2}ms scripts_lua={:.2}ms text_layout={:.2}ms text_raster={:.2}ms other={:.2}ms regions={}/{} visible={} text_total={} text_visible={} masks={} mask_kb={:.1}",
+                if visible_only { "visible" } else { "full" },
+                total.as_secs_f64() * 1e3,
+                layout.as_secs_f64() * 1e3,
+                d_scripts.as_secs_f64() * 1e3,
+                d_text_layout.as_secs_f64() * 1e3,
+                d_text_raster.as_secs_f64() * 1e3,
+                other.as_secs_f64() * 1e3,
+                regions.len(),
+                a.regions.len(),
+                regions_visible,
+                text_total,
+                text_visible,
+                masks_total,
+                mask_bytes as f64 / 1024.0,
+            );
+        }
+        Ok(regions)
+    }
+}
+
 impl RegionModel for LuaTableModel {
     fn resolve_layout(&self, lua: &Lua, ctx: &Ctx) -> mlua::Result<()> {
         let store = arena::store(lua);
@@ -29,108 +241,7 @@ impl RegionModel for LuaTableModel {
         Ok(())
     }
     fn snapshot_regions(&self, lua: &Lua, ctx: &Ctx) -> mlua::Result<Vec<RegionSnapshot>> {
-        self.resolve_layout(lua, ctx)?;
-        let a = arena::store(lua);
-        let a = a.borrow();
-        a.regions
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let mut scripts = r
-                    .table
-                    .raw_get::<mlua::Table>("__scripts")?
-                    .pairs::<String, mlua::Value>()
-                    .map(|p| p.map(|p| p.0))
-                    .collect::<mlua::Result<Vec<_>>>()?;
-                scripts.sort();
-                Ok(RegionSnapshot {
-                    id: RegionId {
-                        index: i as u32,
-                        generation: self.generation,
-                    },
-                    parent: r.parent.map(|p| RegionId {
-                        index: p as u32,
-                        generation: self.generation,
-                    }),
-                    widget: r.kind.clone(),
-                    name: r.name.clone(),
-                    rect: r.rect.map(|mut q| {
-                        let (x, y) = arena::animation_offset(&a, i);
-                        q.left += x;
-                        q.bottom += y;
-                        q
-                    }),
-                    size: Some((r.width, r.height)),
-                    shown: r.shown,
-                    visible: r.visible,
-                    strata: Some(r.strata),
-                    level: Some(r.level),
-                    layer: Some(r.layer),
-                    alpha: r.effective_alpha,
-                    visual: crate::core::VisualStyle {
-                        uv: if let Some(b) = r.atlas_uv {
-                            let u = r.visual.uv;
-                            [
-                                b[0] + u[0] * (b[1] - b[0]),
-                                b[0] + u[1] * (b[1] - b[0]),
-                                b[2] + u[2] * (b[3] - b[2]),
-                                b[2] + u[3] * (b[3] - b[2]),
-                            ]
-                        } else {
-                            r.visual.uv
-                        },
-                        edit_range: (r.kind == "EditBox").then_some(r.selection),
-                        edit_caret: if a.focus == Some(i) && r.kind == "EditBox" {
-                            edit_rects(&a, r, r.cursor_position, r.cursor_position)
-                                .into_iter()
-                                .next()
-                        } else {
-                            None
-                        },
-                        edit_selection: if r.kind == "EditBox" && r.selection.0 != r.selection.1 {
-                            edit_rects(&a, r, r.selection.0, r.selection.1)
-                        } else {
-                            vec![]
-                        },
-                        font: r.font_path.clone(),
-                        size: r.font_size * r.effective_scale,
-                        flags: r.font_flags.clone(),
-                        text_scroll: if r.kind == "EditBox" {
-                            r.scroll
-                        } else {
-                            (0.0, 0.0)
-                        },
-                        ..r.visual.clone()
-                    },
-                    clip: arena::clip(&a, i),
-                    texture: r.texture.clone(),
-                    text: r.display_text().map(str::to_owned),
-                    text_layout: r.display_text().map(|text| {
-                        let style = r.text_style();
-                        let mut shaped = a.fonts.layout(
-                            text,
-                            &style,
-                            r.rect.map(|q| {
-                                (q.width / r.effective_scale
-                                    - r.visual.text_insets[0]
-                                    - r.visual.text_insets[1])
-                                    .max(0.0)
-                            }),
-                            r.rect.filter(|_| r.kind != "EditBox").map(|q| {
-                                (q.height / r.effective_scale
-                                    - r.visual.text_insets[2]
-                                    - r.visual.text_insets[3])
-                                    .max(0.0)
-                            }),
-                        );
-                        crate::text::rasterize(&a.fonts.face(&style.font), style.size, &mut shaped);
-                        shaped
-                    }),
-                    scripts,
-                    created_at: r.created_at.clone(),
-                })
-            })
-            .collect()
+        self.snapshot_regions_filtered(lua, ctx, false)
     }
 }
 pub fn install(lua: &Lua, ctx: &Ctx) -> mlua::Result<()> {

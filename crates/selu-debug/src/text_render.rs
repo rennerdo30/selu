@@ -13,13 +13,33 @@ pub struct TextPainter<'a> {
     pub textures: &'a mut HashMap<String, Result<egui::TextureHandle, String>>,
 }
 
+#[derive(Default)]
+pub struct TextPaintTiming {
+    pub masks: std::time::Duration,
+    pub quads: std::time::Duration,
+    pub glyph_uploads: usize,
+    pub glyph_quads: usize,
+}
+
 impl TextPainter<'_> {
+    #[cfg(test)]
     pub fn paint(
         &mut self,
         painter: &egui::Painter,
         region: &RegionSnapshot,
         rect: Rect,
         canvas_scale: f32,
+    ) {
+        self.paint_timed(painter, region, rect, canvas_scale, None);
+    }
+
+    pub fn paint_timed(
+        &mut self,
+        painter: &egui::Painter,
+        region: &RegionSnapshot,
+        rect: Rect,
+        canvas_scale: f32,
+        mut timing: Option<&mut TextPaintTiming>,
     ) {
         let Some(layout) = &region.text_layout else {
             return;
@@ -51,7 +71,8 @@ impl TextPainter<'_> {
         if let Some(q) = region.visual.edit_caret {
             painter.rect_filled(edit_area(q), 0.0, tint(region.visual.color));
         }
-        let mut masks = HashMap::new();
+        let t_masks = timing.is_some().then(std::time::Instant::now);
+        let mut masks = Vec::with_capacity(layout.masks.len());
         for mask in &layout.masks {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             mask.width.hash(&mut hash);
@@ -59,6 +80,9 @@ impl TextPainter<'_> {
             mask.alpha.hash(&mut hash);
             let key = hash.finish();
             let texture = self.glyphs.entry(key).or_insert_with(|| {
+                if let Some(t) = timing.as_deref_mut() {
+                    t.glyph_uploads += 1;
+                }
                 let pixels = mask
                     .alpha
                     .iter()
@@ -70,16 +94,24 @@ impl TextPainter<'_> {
                     egui::TextureOptions::LINEAR,
                 )
             });
-            masks.insert(mask.id, (texture.id(), mask));
+            masks.push((mask.id, texture.id(), mask));
         }
+        if let (Some(t), Some(out)) = (t_masks, timing.as_deref_mut()) {
+            out.masks += t.elapsed();
+        }
+        let t_quads = timing.is_some().then(std::time::Instant::now);
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         for p in &layout.placements {
             let origin = rect.left_top() + Vec2::new(p.x, p.y) * scale;
             match &p.content {
                 Content::Glyph(id) => {
-                    let Some((texture, mask)) = masks.get(id) else {
+                    let Ok(pos) = masks.binary_search_by_key(id, |(mid, _, _)| *mid) else {
                         continue;
                     };
+                    let (_, texture, mask) = &masks[pos];
+                    if let Some(t) = timing.as_deref_mut() {
+                        t.glyph_quads += 1;
+                    }
                     let area = Rect::from_min_size(
                         origin + Vec2::new(mask.left, mask.top) * scale,
                         Vec2::new(mask.width as f32, mask.height as f32) * scale,
@@ -153,6 +185,9 @@ impl TextPainter<'_> {
                     }
                 }
             }
+        }
+        if let (Some(t), Some(out)) = (t_quads, timing) {
+            out.quads += t.elapsed();
         }
     }
 }

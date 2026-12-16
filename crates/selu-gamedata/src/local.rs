@@ -46,15 +46,22 @@ pub fn parse_build_info(text: &str) -> Result<Vec<BuildInfo>> {
     }
     Ok(out)
 }
+#[derive(Clone, Copy)]
 pub struct IndexEntry {
     pub archive_number: u32,
     pub archive_offset: u64,
     pub size: u32,
 }
-pub struct CascIndex(HashMap<Vec<u8>, IndexEntry>);
+pub struct IdxFileInfo {
+    pub bucket: u8,
+    pub version: u32,
+    pub len: u64,
+    pub path: std::path::PathBuf,
+}
+pub struct CascIndex(Vec<([u8; 9], IndexEntry)>);
 impl CascIndex {
-    pub fn load(dir: &Path) -> Result<Self> {
-        let mut files = HashMap::new();
+    pub fn scan_files(dir: &Path) -> Result<Vec<IdxFileInfo>> {
+        let mut files: HashMap<u8, (u32, std::path::PathBuf)> = HashMap::new();
         for e in std::fs::read_dir(dir)? {
             let e = e?;
             let name = e.file_name().to_string_lossy().into_owned();
@@ -67,41 +74,85 @@ impl CascIndex {
                 }
             }
         }
-        let mut map = HashMap::new();
-        for (_, path) in files.into_values() {
-            let b = std::fs::read(path)?;
+        let mut out = Vec::with_capacity(files.len());
+        for (bucket, (version, path)) in files {
+            let len = std::fs::metadata(&path)?.len();
+            out.push(IdxFileInfo {
+                bucket,
+                version,
+                len,
+                path,
+            });
+        }
+        out.sort_by_key(|f| f.bucket);
+        Ok(out)
+    }
+    pub fn load_files(files: &[IdxFileInfo]) -> Result<Self> {
+        let approx: usize = files
+            .iter()
+            .map(|f| (f.len.saturating_sub(40) / 18) as usize)
+            .sum();
+        let mut entries = Vec::with_capacity(approx);
+        for info in files {
+            let b = std::fs::read(&info.path)?;
             let h = slice(&b, 0, 40)?;
             if h[8] != 7 || h[9] != 0 || h[12] != 4 || h[13] != 5 || h[14] != 9 || h[15] >= 40 {
                 return Err("unsupported local index".into());
             }
             let bits = h[15];
+            let mask = (1u64 << bits) - 1;
             let n = le(&b, 32)? as usize;
-            let entries = slice(&b, 40, n)?;
+            let raw_entries = slice(&b, 40, n)?;
             if !n.is_multiple_of(18) {
                 return Err("partial index entry".into());
             }
-            for e in entries.as_chunks::<18>().0 {
+            for e in raw_entries.as_chunks::<18>().0 {
                 let raw = be(e, 9, 5)?;
-                map.insert(
-                    e[..9].to_vec(),
+                let key: [u8; 9] = e[..9].try_into()?;
+                entries.push((
+                    key,
                     IndexEntry {
                         archive_number: (raw >> bits) as u32,
-                        archive_offset: raw & ((1 << bits) - 1),
+                        archive_offset: raw & mask,
                         size: le(e, 14)?,
                     },
-                );
+                ));
             }
         }
-        Ok(Self(map))
+        // Stable sort + keep last duplicate matches HashMap::insert overwrite order.
+        entries.sort_by_key(|(k, _)| *k);
+        let mut write = 0usize;
+        for read in 0..entries.len() {
+            if write > 0 && entries[write - 1].0 == entries[read].0 {
+                entries[write - 1] = entries[read];
+            } else {
+                entries[write] = entries[read];
+                write += 1;
+            }
+        }
+        entries.truncate(write);
+        Ok(Self(entries))
+    }
+    pub fn from_sorted(entries: Vec<([u8; 9], IndexEntry)>) -> Self {
+        Self(entries)
+    }
+    pub fn entries(&self) -> &[([u8; 9], IndexEntry)] {
+        &self.0
     }
     pub fn find(&self, key: &[u8]) -> Option<&IndexEntry> {
-        self.0.get(key.get(..9)?)
+        let prefix: [u8; 9] = key.get(..9)?.try_into().ok()?;
+        self.0
+            .binary_search_by_key(&prefix, |(k, _)| *k)
+            .ok()
+            .map(|i| &self.0[i].1)
     }
 }
-pub struct EncodingEntry {
-    pub ekeys: Vec<[u8; 16]>,
+pub type EncodingRecord = ([u8; 16], u32, u16);
+
+pub struct EncodingFile {
+    entries: Vec<EncodingRecord>,
+    ekeys: Vec<[u8; 16]>,
 }
-pub struct EncodingFile(HashMap<[u8; 16], EncodingEntry>);
 impl EncodingFile {
     pub fn parse(b: &[u8]) -> Result<Self> {
         let h = slice(b, 0, 22)?;
@@ -111,26 +162,48 @@ impl EncodingFile {
         let count = be(b, 9, 4)? as usize;
         let size = be(b, 5, 2)? as usize * 1024;
         let start = 22 + be(b, 18, 4)? as usize + count * 32;
-        let mut out = HashMap::new();
-        for page in
-            slice(b, start, count.checked_mul(size).ok_or("page overflow")?)?.chunks_exact(size)
-        {
+        let data = slice(b, start, count.checked_mul(size).ok_or("page overflow")?)?;
+        let approx = data.len() / 38;
+        let mut entries = Vec::with_capacity(approx);
+        let mut ekeys = Vec::with_capacity(approx);
+        for page in data.chunks_exact(size) {
             let mut p = 0;
             while p < page.len() && page[p] != 0 {
                 let n = page[p] as usize;
-                let c = slice(page, p + 6, 16)?.try_into()?;
-                let mut keys = Vec::new();
+                let c: [u8; 16] = slice(page, p + 6, 16)?.try_into()?;
+                let offset = u32::try_from(ekeys.len()).map_err(|_| "encoding ekey overflow")?;
                 for k in slice(page, p + 22, n * 16)?.as_chunks::<16>().0 {
-                    keys.push(*k);
+                    ekeys.push(*k);
                 }
-                out.insert(c, EncodingEntry { ekeys: keys });
+                entries.push((c, offset, n as u16));
                 p += 22 + n * 16;
             }
         }
-        Ok(Self(out))
+        entries.sort_by_key(|(c, _, _)| *c);
+        let mut write = 0usize;
+        for read in 0..entries.len() {
+            if write > 0 && entries[write - 1].0 == entries[read].0 {
+                entries[write - 1] = entries[read];
+            } else {
+                entries[write] = entries[read];
+                write += 1;
+            }
+        }
+        entries.truncate(write);
+        Ok(Self { entries, ekeys })
     }
-    pub fn find_ekey(&self, k: &[u8; 16]) -> Option<&EncodingEntry> {
-        self.0.get(k)
+    pub fn from_parts(entries: Vec<EncodingRecord>, ekeys: Vec<[u8; 16]>) -> Self {
+        Self { entries, ekeys }
+    }
+    pub fn parts(&self) -> (&[EncodingRecord], &[[u8; 16]]) {
+        (&self.entries, &self.ekeys)
+    }
+    pub fn find_ekeys(&self, k: &[u8; 16]) -> Option<&[[u8; 16]]> {
+        let i = self.entries.binary_search_by_key(k, |(c, _, _)| *c).ok()?;
+        let (_, offset, count) = self.entries[i];
+        let start = offset as usize;
+        let end = start.checked_add(usize::from(count))?;
+        self.ekeys.get(start..end)
     }
 }
 pub struct RootEntry {

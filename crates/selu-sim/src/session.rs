@@ -1711,6 +1711,31 @@ impl Session {
         )
     }
 
+    /// Snapshot of visible regions (plus UIParent and any masks referenced by
+    /// visible regions) for interactive Studio preview updates.
+    pub fn snapshot_visible(&self) -> SimResult<Snapshot> {
+        let model = LuaTableModel {
+            generation: self.generation.0 as u32,
+            ui_size: self.config.ui_size,
+        };
+        let _profile = crate::profile::Span::new("snapshot.take_visible");
+        Ok(Snapshot {
+            generation: self.generation,
+            time: self.sim.ctx().now(),
+            ui_width: self.config.ui_size.0,
+            ui_height: self.config.ui_size.1,
+            regions: model.snapshot_visible_regions(self.sim.lua(), self.sim.ctx())?,
+        })
+    }
+
+    /// Compact pointer/layout state used by Studio's worker to skip redundant
+    /// snapshots when a hover move did not change hover target, drag, or layout.
+    pub fn preview_input_state(&self) -> (Option<usize>, bool, Option<usize>, Option<usize>, bool) {
+        let store = crate::frames::arena::store(self.sim.lua());
+        let a = store.borrow();
+        (a.hover, a.dragging, a.moving, a.capture, a.dirty)
+    }
+
     /// Trace records with `seq >= from` (empty unless `config.trace`).
     pub fn trace_since(&self, from: u64) -> Vec<TraceRecord> {
         crate::trace::since(&self.sim.lua, &self.sim.ctx, from)

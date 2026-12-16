@@ -16,17 +16,66 @@ pub struct Resolver {
     atlases: RefCell<HashMap<String, Option<selu_gamedata::db2::Atlas>>>,
     cache: RefCell<HashMap<String, Lookup>>,
 }
+type StorageSlot = OnceLock<Result<Arc<selu_gamedata::Storage>, String>>;
+
+#[derive(Clone)]
+pub struct ClientHandle {
+    root: PathBuf,
+    product: String,
+    key_file: Option<PathBuf>,
+    slot: Arc<StorageSlot>,
+}
+
+impl ClientHandle {
+    fn open(&self) -> Option<Arc<selu_gamedata::Storage>> {
+        let result = self.slot.get_or_init(|| {
+            let _profile = crate::profile::Span::new("assets.client_index");
+            let opened = if let Some(path) = &self.key_file {
+                selu_gamedata::Storage::open_with_key_file(
+                    &self.root,
+                    &self.product,
+                    None,
+                    Some(path),
+                )
+            } else {
+                selu_gamedata::Storage::open(&self.root, &self.product, None)
+            };
+            opened.map(Arc::new).map_err(|e| e.to_string())
+        });
+        result.as_ref().ok().cloned()
+    }
+}
+
 pub enum Source {
     AddonMedia(PathBuf),
-    /// Local, read-only client storage; None preserves explicit offline placeholders.
-    ClientStorage(Option<Arc<selu_gamedata::Storage>>),
+    /// Local, read-only client storage opened lazily on first client-asset lookup
+    /// (or warmed on a background thread); None preserves explicit offline placeholders.
+    ClientStorage(Option<ClientHandle>),
 }
 impl Resolver {
-    pub fn client_storage(&self) -> Option<Arc<selu_gamedata::Storage>> {
+    fn client_handle(&self) -> Option<&ClientHandle> {
         self.sources.iter().find_map(|source| match source {
-            Source::ClientStorage(Some(storage)) => Some(storage.clone()),
+            Source::ClientStorage(Some(handle)) => Some(handle),
             _ => None,
         })
+    }
+    pub fn client_storage(&self) -> Option<Arc<selu_gamedata::Storage>> {
+        self.client_handle().and_then(ClientHandle::open)
+    }
+    /// Warm the configured client storage on a background thread so Studio can
+    /// open its window immediately while CASC indexes load concurrently.
+    pub fn prefetch_client(&self) {
+        let Some(handle) = self.client_handle().cloned() else {
+            return;
+        };
+        if handle.slot.get().is_some() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("selu-casc-open".into())
+            .spawn(move || {
+                let _ = handle.open();
+            });
     }
     pub fn open_client(&mut self, root: &std::path::Path, product: &str) -> Result<(), String> {
         self.open_client_with_keys(root, product, None)
@@ -37,57 +86,40 @@ impl Resolver {
         product: &str,
         key_file: Option<&std::path::Path>,
     ) -> Result<(), String> {
-        if let Some(path) = key_file {
-            let storage =
-                selu_gamedata::Storage::open_with_key_file(root, product, None, Some(path))
-                    .map_err(|e| e.to_string())?;
-            self.sources
-                .retain(|s| !matches!(s, Source::ClientStorage(_)));
-            self.sources
-                .push(Source::ClientStorage(Some(Arc::new(storage))));
-            self.cache.get_mut().clear();
-            self.atlases.get_mut().clear();
-            return Ok(());
-        }
-        let _profile = crate::profile::Span::new("assets.client_index");
-        #[cfg(debug_assertions)]
-        let started = std::env::var_os("SELU_SIM_PROFILE").map(|_| std::time::Instant::now());
-        // Studio and its worker share one read-only index; decoded images remain lazy.
-        type Key = (PathBuf, String);
-        type Index = HashMap<Key, Weak<selu_gamedata::Storage>>;
-        static INDEXES: OnceLock<Mutex<Index>> = OnceLock::new();
-        let key = (
-            root.canonicalize().map_err(|e| e.to_string())?,
-            product.to_owned(),
-        );
-        let mut indexes = INDEXES
-            .get_or_init(Mutex::default)
-            .lock()
+        let canonical = root.canonicalize().map_err(|e| e.to_string())?;
+        selu_gamedata::Storage::validate_target(&canonical, product, key_file)
             .map_err(|e| e.to_string())?;
-        indexes.retain(|_, value| value.strong_count() > 0);
-        let reused = indexes.get(&key).and_then(Weak::upgrade);
-        #[cfg(debug_assertions)]
-        let cached = reused.is_some();
-        let storage = if let Some(storage) = reused {
-            storage
+        let slot = if key_file.is_some() {
+            // Keyed sessions stay isolated and never share cached storage handles.
+            Arc::new(OnceLock::new())
         } else {
-            let storage = Arc::new(
-                selu_gamedata::Storage::open(root, product, None).map_err(|e| e.to_string())?,
-            );
-            indexes.insert(key, Arc::downgrade(&storage));
-            storage
+            // Studio and its worker share one lazy read-only index slot per (install, product).
+            type Key = (PathBuf, String);
+            type Index = HashMap<Key, Weak<StorageSlot>>;
+            static INDEXES: OnceLock<Mutex<Index>> = OnceLock::new();
+            let key = (canonical.clone(), product.to_owned());
+            let mut indexes = INDEXES
+                .get_or_init(Mutex::default)
+                .lock()
+                .map_err(|e| e.to_string())?;
+            indexes.retain(|_, value| value.strong_count() > 0);
+            if let Some(slot) = indexes.get(&key).and_then(Weak::upgrade) {
+                slot
+            } else {
+                let slot = Arc::new(OnceLock::new());
+                indexes.insert(key, Arc::downgrade(&slot));
+                slot
+            }
+        };
+        let handle = ClientHandle {
+            root: canonical,
+            product: product.to_owned(),
+            key_file: key_file.map(PathBuf::from),
+            slot,
         };
         self.sources
             .retain(|s| !matches!(s, Source::ClientStorage(_)));
-        #[cfg(debug_assertions)]
-        if let Some(started) = started {
-            eprintln!(
-                "PROFILE_CLIENT_INDEX thread={:?} product={product} cached={cached} elapsed={:?}",
-                std::thread::current().id(),
-                started.elapsed()
-            );
-        }
-        self.sources.push(Source::ClientStorage(Some(storage)));
+        self.sources.push(Source::ClientStorage(Some(handle)));
         self.cache.get_mut().clear();
         self.atlases.get_mut().clear();
         Ok(())
@@ -96,23 +128,20 @@ impl Resolver {
         if let Ok(id) = name.parse() {
             return Some(id);
         }
-        self.sources.iter().find_map(|source| match source {
-            Source::ClientStorage(Some(storage)) => storage
-                .resolve(name)
-                .or_else(|_| storage.resolve(&format!("{name}.blp")))
-                .ok(),
-            _ => None,
-        })
+        let storage = self.client_storage()?;
+        storage
+            .resolve(name)
+            .or_else(|_| storage.resolve(&format!("{name}.blp")))
+            .ok()
     }
     pub fn atlas(&self, name: &str) -> Option<selu_gamedata::db2::Atlas> {
         if let Some(value) = self.atlases.borrow().get(name) {
             return value.clone();
         }
         let _profile = crate::profile::Span::new("atlas.lookup_uncached");
-        let result = self.sources.iter().find_map(|s| match s {
-            Source::ClientStorage(Some(storage)) => storage.atlas(name).ok(),
-            _ => None,
-        });
+        let result = self
+            .client_storage()
+            .and_then(|storage| storage.atlas(name).ok());
         self.atlases
             .borrow_mut()
             .insert(name.into(), result.clone());
@@ -187,8 +216,8 @@ impl Source {
             || key.starts_with("fonts/")
             || key.parse::<u32>().is_ok();
         match self {
-            Self::ClientStorage(storage) => {
-                if client && let Some(storage) = storage {
+            Self::ClientStorage(handle) => {
+                if client && let Some(storage) = handle.as_ref().and_then(ClientHandle::open) {
                     let read = |path: &str| {
                         if let Ok(id) = path.parse::<u32>() {
                             storage.read(id)
@@ -261,6 +290,38 @@ mod tests {
             resolver.lookup("Interface/AddOns/rendering/../checker"),
             Lookup::Missing
         ));
+    }
+    #[test]
+    fn open_client_is_lazy_until_first_client_asset_lookup() {
+        let root = std::env::temp_dir().join(format!("selu-lazy-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let build_key = "11223344556677889900aabbccddeeff";
+        std::fs::create_dir_all(root.join("Data/config/11/22")).unwrap();
+        std::fs::write(
+            root.join(".build.info"),
+            format!("Product!STRING:0|Version!STRING:0|Build Key!HEX:16|Active!DEC:1\nwow|12.0.0.1|{build_key}|1\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Data/config/11/22").join(build_key),
+            "root = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nencoding = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cccccccccccccccccccccccccccccccc\n",
+        )
+        .unwrap();
+        let mut r = Resolver::default();
+        // Succeeds immediately without Data/data or .idx files present!
+        r.open_client(&root, "wow").unwrap();
+        assert!(r.open_client(&root, "wowf").is_err());
+        // Addon-local lookups never trigger CASC opening.
+        let addon =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../selu-sim/tests/fixtures/rendering");
+        r.add_addon(addon);
+        assert!(matches!(
+            r.lookup("Interface/AddOns/rendering/checker"),
+            Lookup::Found(_)
+        ));
+        // Only an actual client storage access triggers opening (which fails cleanly here because Data/data is absent).
+        assert!(r.client_storage().is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
     fn offline_and_invalid_paths() {
