@@ -62,8 +62,10 @@ fn gap_reproductions() {
         // Gaps 2 and 3, closed by package L.
         ("type Item = { id: number }; const x: Item = {id: 1};", &[]),
         ("function safe(x) { return typeof x == \"number\"; }", &[]),
-        // The workaround the port uses.
-        ("const [ok, value] = pcall(GetMoney);", &[]),
+        // The workaround the port uses (with a game function typed on every
+        // flavour; GetMoney has no checked signature in Classic Era data and
+        // is rejected by SELU0360).
+        ("const [ok, value] = pcall(GetLocale);", &[]),
         // Gap 4, closed: explicit Lua patterns compile on every flavour.
         ("const x = \"item:123\".match(luaPattern`item:(%d+)`);", &[]),
         // Plain strings remain literal and require the luaPattern hint.

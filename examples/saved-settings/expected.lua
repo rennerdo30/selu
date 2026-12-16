@@ -18,6 +18,9 @@ end
 __selu_ns["main"] = {}
 local settings
 settings = __selu_saved_runtime.pending()
+settings.defaults = function()
+  return { enabled = true, thresholdPercent = 35, panel = { scale = 1 } }
+end
 __selu_saved_runtime.entries["SavedSettings_settings"] = {}
 __selu_saved_runtime.readers["SavedSettings_settings"] = {}
 __selu_saved_runtime.contexts["SavedSettings_settings"] = {}
@@ -47,6 +50,9 @@ __selu_saved_runtime.entries["SavedSettings_settings"][1] = function(old)
 end
 local progress
 progress = __selu_saved_runtime.pending()
+progress.defaults = function()
+  return { visits = 0 }
+end
 __selu_saved_runtime.entries["SavedSettings_progress"] = {}
 __selu_saved_runtime.readers["SavedSettings_progress"] = {}
 __selu_saved_runtime.contexts["SavedSettings_progress"] = {}

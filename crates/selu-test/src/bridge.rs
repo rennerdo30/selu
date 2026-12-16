@@ -119,7 +119,7 @@ pub(crate) fn value(v: Value, from: &Lua, to: &Lua, s: &State) -> mlua::Result<V
                     )
                 })?,
             )?;
-            proxy.set_metatable(Some(meta));
+            proxy.set_metatable(Some(meta))?;
             Value::Table(proxy)
         }
         _ => unreachable!(),

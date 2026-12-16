@@ -652,7 +652,7 @@ pub fn create(
         // Lua performs known native method lookup directly. Crossing into Rust
         // for every colon call allocated a String and fetched a registry table.
         // Unknown fields still consult the manifest-shaped fallback below.
-        methods.set_metatable(Some(fallback_mt));
+        methods.set_metatable(Some(fallback_mt))?;
         mt.raw_set("__index", methods)?;
         let describe = match lua.named_registry_value::<Option<Function>>("selu.region_tostring")? {
             Some(function) => function,
@@ -671,7 +671,7 @@ pub fn create(
         lua.set_named_registry_value(&metakey, mt.clone())?;
         mt
     };
-    t.set_metatable(Some(mt));
+    t.set_metatable(Some(mt))?;
     if let Some(name) = name {
         lua.globals().set(name, t.clone())?;
     }
@@ -1126,10 +1126,15 @@ fn call(lua: &Lua, ctx: &Ctx, method: &str, args: MultiValue) -> mlua::Result<Mu
         out!(MINIMAP_ZOOM_LEVELS);
     }
     if method == "GetZoom" {
-        out!(t.raw_get::<Option<f64>>("__selu_minimap_zoom")?.unwrap_or(0.0));
+        out!(
+            t.raw_get::<Option<f64>>("__selu_minimap_zoom")?
+                .unwrap_or(0.0)
+        );
     }
     if method == "SetZoom" {
-        let zoom = number(v.first(), 0.0).floor().clamp(0.0, MINIMAP_ZOOM_LEVELS - 1.0);
+        let zoom = number(v.first(), 0.0)
+            .floor()
+            .clamp(0.0, MINIMAP_ZOOM_LEVELS - 1.0);
         t.raw_set("__selu_minimap_zoom", zoom)?;
         out!(());
     }
@@ -2331,7 +2336,12 @@ fn call(lua: &Lua, ctx: &Ctx, method: &str, args: MultiValue) -> mlua::Result<Mu
                 // The client's WRAPMODE values (Blizzard_SharedXML/UI.xsd).
                 if !matches!(
                     mode.as_str(),
-                    "CLAMP" | "REPEAT" | "MIRROR" | "CLAMPTOBLACK" | "CLAMPTOBLACKADDITIVE" | "CLAMPTOWHITE"
+                    "CLAMP"
+                        | "REPEAT"
+                        | "MIRROR"
+                        | "CLAMPTOBLACK"
+                        | "CLAMPTOBLACKADDITIVE"
+                        | "CLAMPTOWHITE"
                 ) {
                     return Err(mlua::Error::runtime("invalid texture wrap mode"));
                 }
